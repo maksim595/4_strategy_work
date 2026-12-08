@@ -44,8 +44,8 @@ window.backtestStealthC = async function(opts) {
     // ═══════ PINE (синхрон с A v6) ═══════
     var signalSrc = `//@version=6
 indicator("stealth v11", overlay=true)
-yHigh = request.security(syminfo.tickerid, "D", high[1])
-yLow  = request.security(syminfo.tickerid, "D", low[1])
+yHigh = request.security(syminfo.tickerid, "D", high[0])
+yLow  = request.security(syminfo.tickerid, "D", low[0])
 
 localMaxRaw = ta.pivothigh(high, 20, 20)
 localMinRaw = ta.pivotlow(low, 20, 20)
@@ -70,8 +70,25 @@ volGrowL    = volume[2] > volume[3]
 noHighBreak = high < yHigh
 longSig     = touchLower and green3 and higherClose and volGrowL and noHighBreak
 
-plotshape(shortSig, "SHORT", shape.labeldown, location.abovebar, color.red)
-plotshape(longSig,  "LONG",  shape.labelup,   location.belowbar, color.green)
+// ═══════ SL / TP ═══════
+slBuf = 0.5 / 100
+stopS = yHigh * (1 + slBuf)
+tp1S = not na(localMinD) and localMinD < close * 0.99 ? localMinD : (yLow < close * 0.99 ? yLow : close * 0.95)
+tp2S = yLow
+stopL = yLow * (1 - slBuf)
+tp1L = not na(localMaxD) and localMaxD > close * 1.01 ? localMaxD : (yHigh > close * 1.01 ? yHigh : close * 1.05)
+tp2L = yHigh
+
+plotshape(shortSig, "SHORT", shape.labeldown, location.abovebar, color.red, size=size.normal, text="SHORT")
+plotshape(shortSig, "S-SL", shape.xcross, location.abovebar, color.red, size=size.tiny, text="SL=" + str.tostring(stopS, "#.##"))
+plotshape(shortSig, "S-TP1", shape.circle, location.abovebar, color.lime, size=size.tiny, text="TP1=" + str.tostring(tp1S, "#.##"))
+plotshape(shortSig, "S-TP2", shape.circle, location.abovebar, color.aqua, size=size.tiny, text="TP2=" + str.tostring(tp2S, "#.##"))
+
+plotshape(longSig, "LONG", shape.labelup, location.belowbar, color.green, size=size.normal, text="LONG")
+plotshape(longSig, "L-SL", shape.xcross, location.belowbar, color.red, size=size.tiny, text="SL=" + str.tostring(stopL, "#.##"))
+plotshape(longSig, "L-TP1", shape.circle, location.belowbar, color.lime, size=size.tiny, text="TP1=" + str.tostring(tp1L, "#.##"))
+plotshape(longSig, "L-TP2", shape.circle, location.belowbar, color.aqua, size=size.tiny, text="TP2=" + str.tostring(tp2L, "#.##"))
+
 plot(yHigh, "yHigh", color.blue, 1, plot.style_linebr)
 plot(yLow,  "yLow",  color.blue, 1, plot.style_linebr)
 plot(localMaxD, "localMax", color.red, 1, plot.style_linebr)
@@ -375,6 +392,12 @@ plot(localMinD, "localMin", color.red, 1, plot.style_linebr)`;
             from: Math.max(0, trades[0].entryIdx - 20),
             to: Math.min(chartBars.length - 1, trades[trades.length-1].exitIdx + 20)
         });
+        
+        // ── Отобразить линии ENTRY/SL/TP1/TP2 для последней сделки ──
+        var lastTrade = trades[trades.length - 1];
+        if (typeof showLevels === 'function') {
+            showLevels(lastTrade.entryIdx, lastTrade.side, lastTrade.entry, lastTrade.stop, lastTrade.tp1, lastTrade.tp2);
+        }
     } else {
         lwcChart.timeScale().fitContent();
     }
@@ -411,7 +434,10 @@ plot(localMinD, "localMin", color.red, 1, plot.style_linebr)`;
         eqCurve: eqCurve
     };
     window.__lastBacktestC = result;
-    addLog('📊 v11: ' + trades.length + ' сделок (отсеяно: range=' + filterStats.skippedRange + ', session=' + filterStats.skippedSession + ', RR=' + filterStats.skippedRR + ') | WR ' + winrate.toFixed(1) + '% | P&L ' + (netPnl>=0?'+':'') + netPnl.toFixed(2) + '$ | PF ' + (pf===Infinity?'∞':pf.toFixed(2)), 'trade');
+    var _fmtMskC = function(iso){ try { return new Date(iso).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',hour12:false}); } catch(e){ return String(iso); } };
+    var _lastC = trades.length > 0 ? trades[trades.length - 1] : null;
+    var _lastTimeC = _lastC ? ' | посл.: вход ' + _fmtMskC(_lastC.entryTime) + ' → выход ' + _fmtMskC(_lastC.exitTime) : '';
+    addLog('📊 v11: ' + trades.length + ' сделок (отсеяно: range=' + filterStats.skippedRange + ', session=' + filterStats.skippedSession + ', RR=' + filterStats.skippedRR + ') | WR ' + winrate.toFixed(1) + '% | P&L ' + (netPnl>=0?'+':'') + netPnl.toFixed(2) + '$ | PF ' + (pf===Infinity?'∞':pf.toFixed(2)) + _lastTimeC, 'trade');
 
     console.log('💾 → window.__lastBacktestC');
     console.log('   backtestStealthC.showTrade(1) | showTrades(20) | exportJSON()');
@@ -468,3 +494,8 @@ console.log('   С частичными выходами: await backtestStealthC
 console.log('   С выходом 3 свечи против: await backtestStealthC({ exitOn3Against: true })');
 console.log('');
 console.log('   Хелперы: backtestStealthC.showTrade(1) | showTrades(20) | exportJSON()');
+
+// ── Явный вызов для автодетекта в панели запуска ──
+window.runStealthBacktestV11 = function(opts) {
+    return backtestStealthC(opts);
+};

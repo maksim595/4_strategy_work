@@ -50,5 +50,4 @@ plotshape(sellSignal, "SELL", shape.labeldown, location.abovebar, color=color.re
 
 // ─── Визуализация поддерживаемых элементов ───
 plot(eFast, "EMA Fast", color=color.aqua,   linewidth=1)
-plot(eSlow, "EMA Slow", color=color.blue,   linewidth=2)
-plot(volHigh ? volume : na, "High Vol", style=plot.style_columns, color=color.new(color.lime, 20))
+plot(eSlow, "EMA Slow", color=color.blue,   linewidth=2)

@@ -1,0 +1,65 @@
+//@version=6
+indicator("Williams Fractals v0.012 (Эталон)", overlay=true)
+
+// ═══════ ПАРАМЕТРЫ ═══════
+// Период фрактала (L) — по умолчанию 2 (5 баров: 2+1+2)
+L = input.int(2, "Период (L)", minval=1, maxval=5)
+
+// Backstep (B) — сдвиг точки входа на B баров вперёд
+B = input.int(2, "Backstep (B)", minval=0, maxval=5)
+
+// noCandleCheck — проверка закрытия свечи
+noCandleCheck = input.bool(false, "Без проверки свечи")
+
+// ═══════ ЛОГИКА WILLIAMS FRACTALS ═══════
+// Для L=2: проверяем 5 баров вокруг центрального (h[L*2],h[L*2-1],...,h[L],...,h[0])
+// Для L=1: проверяем 3 бара (h2,h1,h0)
+// Для L=3: проверяем 7 баров (h6,h5,h4,h3,h2,h1,h0)
+
+// Центральный бар на индексе L
+hL = high[L]
+lL = low[L]
+cL = close[L]
+
+// Проверяем все бары слева и справа от центрального
+isHigh = true
+isLow = true
+
+for i = 0 to L*2
+    if i != L  // Пропускаем центральный бар
+        if high[i] >= hL
+            isHigh := false
+        if low[i] <= lL
+            isLow := false
+
+// ═══════ ПРОВЕРКА СВЕЧИ (noCandleCheck) ═══════
+// noCandleCheck = false (ВЫКЛ): cL<hL для SHORT, cL>lL для LONG (цена закрытия подтверждает)
+// noCandleCheck = true (ВКЛ): Сигнал сразу по фракталу (без подтверждения)
+shortSig = isHigh and (noCandleCheck or cL < hL)
+longSig  = isLow  and (noCandleCheck or cL > lL)
+
+// ═══════ ЯКОРЬ ДЛЯ АДАПТЕРА (ОБЯЗАТЕЛЬНО!) ═══════
+// Без plot-якоря маркеры исчезнут или привяжутся к нулю
+plot(shortSig ? high : na, "ShortAnchor", color=color.new(color.red, 100), display=display.none)
+plot(longSig ? low : na, "LongAnchor", color=color.new(color.green, 100), display=display.none)
+
+// ═══════ МАРКЕРЫ BUY/SELL ═══════════
+// shape.labelup/labeldown + location.belowbar/abovebar
+// Не использовать location.absolute — адаптер Resin не поддерживает!
+plotshape(longSig, "LONG", shape.labelup, location.belowbar, color=color.green, text="BUY", size=size.small)
+plotshape(shortSig, "SHORT", shape.labeldown, location.abovebar, color=color.red, text="SELL", size=size.small)
+
+// ═══════ ИНФОРМАЦИЯ ═══════
+// Отображение текущих параметров
+var string infoText = "Williams Fractals v0.012\nL=" + str.tostring(L) + " | B=" + str.tostring(B)
+var label infoLabel = na
+
+if barstate.islast
+    if na(infoLabel)
+        infoLabel := label.new(bar_index, high, infoText, 
+           style=label.style_label_left, 
+           textcolor=color.white, 
+           bgcolor=color.new(color.black, 50),
+           size=size.small)
+    else
+        label.set_xy(infoLabel, bar_index, high)

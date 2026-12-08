@@ -42,10 +42,16 @@ window.backtestMultiSymbolLong = async function(opts) {
     var tpMode = opts.tpMode || 'tp1';
     var barsLimit = opts.barsLimit || 3000;   // 3000 баров 15m ≈ 31 день
     var riskPct = opts.riskPct !== undefined ? opts.riskPct : 0.5;
-    
+
     var savedChartBars = chartBars;
     var savedInstrument = currentInstrument;
     var savedTimeframe = selectedTimeframe;
+
+    // ═══════ Остановить polling на время бэктеста ═══════
+    // Иначе loadLastBar каждые 5 сек перезаписывает chartBars данными другого символа
+    var _wasPolling = (typeof pollingConnected !== 'undefined') && pollingConnected;
+    if (typeof stopPolling === 'function') stopPolling();
+
     var allResults = [];
     var allTrades = [];
     var errors = [];
@@ -68,17 +74,19 @@ window.backtestMultiSymbolLong = async function(opts) {
     for (var i = 0; i < symbols.length; i++) {
         var sym = symbols[i];
         console.log('━━━ ' + (i+1) + '/' + symbols.length + ': ' + sym + ' ━━━');
-        
+        addLog('📊 ' + sym + ' (' + (i+1) + '/' + symbols.length + ')...', 'info');
+
         try {
             // 🆕 ПРАВИЛЬНАЯ загрузка через пагинацию
             var rawBars = await fetchKlinesPaginated(sym, '15m', barsLimit);
-            
+
             if (!rawBars || rawBars.length < 500) {
                 console.log('  ⚠️ Мало данных: ' + (rawBars?.length || 0) + ' баров');
+                addLog('⚠️ ' + sym + ': мало данных (' + (rawBars?.length || 0) + ')', 'error');
                 errors.push({ symbol: sym, error: 'low data: ' + (rawBars?.length || 0) });
                 continue;
             }
-            
+
             // Показываем реальный период
             var firstTime = parseInt(rawBars[0][0]);
             var lastTime = parseInt(rawBars[rawBars.length-1][0]);
@@ -86,6 +94,7 @@ window.backtestMultiSymbolLong = async function(opts) {
             console.log('  Загружено: ' + rawBars.length + ' баров (' + daysActual + ' дней)');
             console.log('    От: ' + new Date(firstTime).toISOString().slice(0, 16));
             console.log('    До: ' + new Date(lastTime).toISOString().slice(0, 16));
+            addLog('✅ ' + sym + ': ' + rawBars.length + ' баров (' + daysActual + ' дней)', 'info');
             
             // Подмена chartBars
             currentInstrument = sym;
@@ -103,13 +112,16 @@ window.backtestMultiSymbolLong = async function(opts) {
             
             if (res && res.trades.length > 0) {
                 console.log('  → ' + res.signals.short + 'S+' + res.signals.long + 'L | ' + res.trades.length + ' сделок | WR ' + res.metrics.winrate.toFixed(1) + '% | P&L ' + (res.metrics.netPnl>=0?'+':'') + res.metrics.netPnl.toFixed(2) + '$ | PF ' + (res.metrics.pf===Infinity?'∞':res.metrics.pf.toFixed(2)));
+                addLog('📊 ' + sym + ': ' + res.trades.length + ' сделок | WR=' + res.metrics.winrate.toFixed(1) + '% | P&L=' + (res.metrics.netPnl>=0?'+':'') + res.metrics.netPnl.toFixed(2) + '$', 'trade');
                 allResults.push({ symbol: sym, bars: rawBars.length, days: parseFloat(daysActual), signals: res.signals, metrics: res.metrics, trades: res.trades });
                 res.trades.forEach(function(t){ allTrades.push(Object.assign({}, t, { symbol: sym })); });
             } else if (res) {
                 console.log('  → ' + res.signals.short + 'S+' + res.signals.long + 'L | 0 сделок');
+                addLog('ℹ️ ' + sym + ': 0 сделок', 'info');
             }
         } catch (e) {
             console.log('  ⚠️ Ошибка: ' + e.message);
+            addLog('❌ ' + sym + ': ' + e.message, 'error');
             errors.push({ symbol: sym, error: e.message });
         }
         
@@ -222,6 +234,122 @@ window.backtestMultiSymbolLong = async function(opts) {
     console.log('   Экспорт: backtestMultiSymbolLong.exportJSON()');
     console.log('══════ ✅ ДЛИННЫЙ БЭКТЕСТ ЗАВЕРШЁН ══════\n');
     
+    // ── Переключиться на ЛУЧШИЙ инструмент и показать ПОСЛЕДНЮЮ ПРИБЫЛЬНУЮ сделку ──
+    var _switched = false;
+    if (allResults.length > 0) {
+        var bestResult = allResults.slice().sort(function(a,b){ return b.metrics.netPnl - a.metrics.netPnl; })[0];
+        if (bestResult && bestResult.trades && bestResult.trades.length > 0) {
+            // ═══════ НАЙТИ ПОСЛЕДНЮЮ ПРИБЫЛЬНУЮ СДЕЛКУ ═══════
+            // Ищем с конца массива (от свежих к старым) первую сделку с pnl > 0
+            var lastProfitableTrade = null;
+            for (var i = bestResult.trades.length - 1; i >= 0; i--) {
+                if (bestResult.trades[i].pnl > 0) {
+                    lastProfitableTrade = bestResult.trades[i];
+                    break;
+                }
+            }
+
+            // Если нет прибыльных, берём просто последнюю сделку
+            if (!lastProfitableTrade && bestResult.trades.length > 0) {
+                lastProfitableTrade = bestResult.trades[bestResult.trades.length - 1];
+            }
+
+            if (lastProfitableTrade) {
+                var _fmtMsk = function(iso){ try { return new Date(iso).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',hour12:false}); } catch(e){ return String(iso); } };
+                console.log('🎯 ПОСЛЕДНЯЯ ПРИБЫЛЬНАЯ: ' + bestResult.symbol + ' | ' + lastProfitableTrade.side.toUpperCase() + ' | P&L=' + (lastProfitableTrade.pnl>=0?'+':'') + lastProfitableTrade.pnl.toFixed(2) + '$ | вход: ' + _fmtMsk(lastProfitableTrade.entryTime) + ' | выход: ' + _fmtMsk(lastProfitableTrade.exitTime));
+                addLog('🎯 Последняя прибыльная: ' + bestResult.symbol + ' | ' + lastProfitableTrade.side.toUpperCase() + ' | P&L=' + (lastProfitableTrade.pnl>=0?'+':'') + lastProfitableTrade.pnl.toFixed(2) + '$ | вход: ' + _fmtMsk(lastProfitableTrade.entryTime) + ' | выход: ' + _fmtMsk(lastProfitableTrade.exitTime), 'trade');
+
+                // Переключить инструмент + дождаться РЕАЛЬНОЙ загрузки баров (promise)
+                if (typeof window.scanSwitchToSymbol === 'function') {
+                    _switched = true;
+                    await window.scanSwitchToSymbol(bestResult.symbol);
+
+                    // ═══════ ПРИВЯЗКА СДЕЛКИ ПО ВРЕМЕНИ БАРА ═══════
+                    // entryIdx — индекс в наборе бэктеста (до 3000 баров), а график
+                    // загружает только последние 1000. Ищем бар по entryTime.
+                    var targetTime = Math.floor(new Date(lastProfitableTrade.entryTime).getTime() / 1000);
+                    var idx = -1;
+                    for (var j = chartBars.length - 1; j >= 0; j--) {
+                        if (chartBars[j].time === targetTime) { idx = j; break; }
+                    }
+                    var tradeToShow = lastProfitableTrade;
+
+                    // Сделка вне окна графика — берём ближайшую прибыльную ВНУТРИ окна
+                    if (idx < 0) {
+                        for (var k = bestResult.trades.length - 1; k >= 0; k--) {
+                            var t = bestResult.trades[k];
+                            if (t.pnl <= 0) continue;
+                            var tt = Math.floor(new Date(t.entryTime).getTime() / 1000);
+                            for (var m = chartBars.length - 1; m >= 0; m--) {
+                                if (chartBars[m].time === tt) { idx = m; tradeToShow = t; break; }
+                            }
+                            if (idx >= 0) break;
+                        }
+                    }
+
+                    // ═══════ ЛИНИИ ENTRY/SL/TP1/TP2 — ВСЕГДА ═══════
+                    // Горизонтальные ценовые линии не зависят от бара — рисуются
+                    // даже если сделка старше загруженного окна 1000 баров
+                    if (typeof window.showLevels === 'function') {
+                        window.showLevels(idx, tradeToShow.side, tradeToShow.entry, tradeToShow.stop, tradeToShow.tp1, tradeToShow.tp2);
+                    }
+
+                    if (idx >= 0) {
+                        // ═══════ МАРКЕРЫ ВХОДА/ВЫХОДА (бары сделки в окне графика) ═══════
+                        if (typeof lwcCandleSeries !== 'undefined' && lwcCandleSeries) {
+                            var exitTimeSec = Math.floor(new Date(tradeToShow.exitTime).getTime() / 1000);
+                            var exitIdx = -1;
+                            for (var e = chartBars.length - 1; e >= 0; e--) {
+                                if (chartBars[e].time === exitTimeSec) { exitIdx = e; break; }
+                            }
+                            var markers = [{
+                                time: chartBars[idx].time,
+                                position: tradeToShow.side === 'short' ? 'aboveBar' : 'belowBar',
+                                color: tradeToShow.side === 'short' ? '#ef4444' : '#10b981',
+                                shape: tradeToShow.side === 'short' ? 'arrowDown' : 'arrowUp',
+                                text: (tradeToShow.side === 'short' ? 'S' : 'L') + ' вход'
+                            }];
+                            if (exitIdx >= 0) {
+                                markers.push({
+                                    time: chartBars[exitIdx].time,
+                                    position: tradeToShow.side === 'short' ? 'belowBar' : 'aboveBar',
+                                    color: tradeToShow.pnl >= 0 ? '#22c55e' : '#dc2626',
+                                    shape: 'circle',
+                                    text: tradeToShow.pnl >= 0 ? 'TP' : 'SL'
+                                });
+                            }
+                            markers.sort(function(a,b){ return a.time - b.time; });
+                            // Адаптивно: v4 — series.setMarkers, v5 — createSeriesMarkers
+                            if (typeof lwcCandleSeries.setMarkers === 'function') {
+                                lwcCandleSeries.setMarkers(markers);
+                            } else if (typeof LightweightCharts !== 'undefined' && typeof LightweightCharts.createSeriesMarkers === 'function') {
+                                LightweightCharts.createSeriesMarkers(lwcCandleSeries, markers);
+                            }
+                        }
+                        // Масштабирование НА сделке (обе шкалы)
+                        if (typeof lwcChart !== 'undefined' && lwcChart) {
+                            lwcChart.timeScale().setVisibleLogicalRange({
+                                from: Math.max(0, idx - 30),
+                                to: Math.min(chartBars.length - 1, idx + 30)
+                            });
+                            lwcChart.priceScale('right').applyOptions({ autoScale: true });
+                        }
+                        addLog('📏 Уровни и маркеры ' + bestResult.symbol + ' | вход: ' + _fmtMsk(tradeToShow.entryTime) + ' | выход: ' + _fmtMsk(tradeToShow.exitTime), 'info');
+                    } else {
+                        addLog('📏 ' + bestResult.symbol + ': сделка вне окна графика (1000 баров) — показаны линии ENTRY/SL/TP | вход: ' + _fmtMsk(tradeToShow.entryTime) + ' | выход: ' + _fmtMsk(tradeToShow.exitTime), 'info');
+                    }
+                }
+            }
+        }
+    }
+
+    // Если переключения не было — вернуть polling (он остановлен на время бэктеста)
+    if (!_switched && _wasPolling && typeof startPolling === 'function') {
+        var _tfNow = (document.getElementById('timeframeSelect') && document.getElementById('timeframeSelect').value) || selectedTimeframe;
+        selectedTimeframe = _tfNow;
+        startPolling(_tfNow, currentInstrument);
+    }
+
     return result;
 };
 
@@ -251,9 +379,18 @@ window.backtestMultiSymbolLong.check = async function() {
     console.log('Период: ' + span.toFixed(1) + ' дней');
 };
 
-console.log('✅ Длинный мульти-бэктест v2 загружен (с пагинацией).');
+console.log('✅ Длинный мульти-бэктест v2 загружен (пагинация + автопереключение на последнюю прибыльную).');
 console.log('');
 console.log('   🆕 Проверка лимитов: await backtestMultiSymbolLong.check()');
 console.log('   Запуск (30 дней): await backtestMultiSymbolLong()');
 console.log('   Параметры: await backtestMultiSymbolLong({ barsLimit: 6000, slBufferPct: 0.5 })');
 console.log('   Экспорт: backtestMultiSymbolLong.exportJSON()');
+
+// ── Явный вызов для автодетекта в панели запуска ──
+window.__longBacktestRunner = backtestMultiSymbolLong;
+
+// ═══════ ДИАГНОСТИКА ═══════
+console.log('🔍 Диагностика:');
+console.log('   backtestMultiSymbolLong:', typeof backtestMultiSymbolLong);
+console.log('   window.backtestMultiSymbolLong:', typeof window.backtestMultiSymbolLong);
+console.log('   window.__longBacktestRunner:', typeof window.__longBacktestRunner);

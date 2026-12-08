@@ -3,8 +3,8 @@
 (async function() {
     console.log('══════ 📊 PINE_DEFAULT (ETH 1H, L=5) ══════');
     
-    if (typeof stealthV8 === 'undefined' || typeof stealthB8 === 'undefined') {
-        console.error('❌ A v8 / B v8 не загружены. Проверьте my_strategy_025.html');
+    if (typeof window.stealthV8 === 'undefined' || typeof window.stealthB8 === 'undefined') {
+        console.error('❌ A v8 / B v8 не загружены. Проверьте multi_bot_026.html');
         alert('❌ Скрипты A v8 / B v8 не найдены. Перезагрузите страницу.');
         return;
     }

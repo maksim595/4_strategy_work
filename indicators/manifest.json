@@ -4,6 +4,7 @@
     "ema_cross.pine",
     "bollinger.pine",
     "rsi_ma.pine",
-    "macd.pine"
+    "macd.pine",
+    "fractals_v0.012.pine"
   ]
 }

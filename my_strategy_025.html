@@ -627,7 +627,44 @@ function closeOppositePositions(keepSide,exitPrice,reason){var opp=keepSide==='l
 function checkStopLoss(){if(!positions.length)return false;var slAmt=getValueInUSD(slConfig);if(!slAmt||slAmt<=0)return false;var closed=false;positions.slice().forEach(function(p){var pl=p.side==='long'?(currentPrice-p.entryPrice)*p.size:(p.entryPrice-currentPrice)*p.size;if(pl<=-slAmt){addLog('🛑 SL! P&L: $'+pl.toFixed(2),'trade');closePositionById(p.id,currentPrice,'SL');closed=true}});return closed}
 function checkTakeProfit(){if(!positions.length)return false;var tpAmt=getValueInUSD(tpConfig);if(!tpAmt||tpAmt<=0)return false;var closed=false;positions.slice().forEach(function(p){var pl=p.side==='long'?(currentPrice-p.entryPrice)*p.size:(p.entryPrice-currentPrice)*p.size;if(pl>=tpAmt){addLog('🎯 TP! P&L: $'+pl.toFixed(2),'trade');closePositionById(p.id,currentPrice,'TP');closed=true}});return closed}
 function checkExitConditions(){if(!positions.length)return;updateTrailingStops(currentPrice);checkTrailingStop();checkStopLoss();checkTakeProfit();if(holdBarsCount!==null)positions.slice().forEach(function(p){if(p.entryBarIndex!==undefined&&realTimeBars.length-1-p.entryBarIndex>=holdBarsCount)closePositionById(p.id,currentPrice,'Таймер ('+holdBarsCount+' бар)')})}
-function detectFractalSignalRaw(){var L=fractalPeriod,B=noCandleCheck?0:userBackstep,len=realTimeBars.length;if(len<(L*2+1)+B)return null;var centerIdx=len-L-1-B;if(centerIdx<L||centerIdx>=len-L)return null;var center=realTimeBars[centerIdx],isHighFractal=true,isLowFractal=true;for(var i=centerIdx-L;i<=centerIdx+L;i++){if(i===centerIdx||i<0||i>=len)continue;if(realTimeBars[i].high>=center.high)isHighFractal=false;if(realTimeBars[i].low<=center.low)isLowFractal=false}var rawSignal=null;if(!noCandleCheck){if(isLowFractal&&center.close>center.low)rawSignal='long';else if(isHighFractal&&center.close<center.high)rawSignal='short'}else{if(isLowFractal)rawSignal='long';else if(isHighFractal)rawSignal='short'}if(!rawSignal)return null;return{type:rawSignal,priceLevel:rawSignal==='long'?center.low:center.high,barIndex:centerIdx}}
+function detectFractalSignalRaw(){
+    // Исправлено: центральный бар len-3-B (как в эталоне v0.012), а не len-L-1-B
+    var len=realTimeBars.length;
+    var B=noCandleCheck?0:userBackstep;
+    if(len<5+B) return null;
+    
+    // Центральный бар для анализа (3-й с конца + Backstep)
+    var idx=len-3-B;
+    
+    // Получаем 5 баров вокруг центрального
+    var h2=realTimeBars[idx].high, h1=realTimeBars[idx+1].high, h0=realTimeBars[idx+2].high;
+    var h3=realTimeBars[idx-1].high, h4=realTimeBars[idx-2].high;
+    var l2=realTimeBars[idx].low, l1=realTimeBars[idx+1].low, l0=realTimeBars[idx+2].low;
+    var l3=realTimeBars[idx-1].low, l4=realTimeBars[idx-2].low;
+    var c2=realTimeBars[idx].close;
+    
+    var rawSignal=null, priceLevel=null;
+    
+    // Проверка верхнего фрактала (SHORT)
+    if(h2>h0 && h2>h1 && h2>h3 && h2>h4){
+        if(!noCandleCheck){
+            if(c2<h2){ rawSignal='short'; priceLevel=h2; }
+        } else {
+            rawSignal='short'; priceLevel=h2;
+        }
+    }
+    // Проверка нижнего фрактала (LONG)
+    if(l2<l0 && l2<l1 && l2<l3 && l2<l4){
+        if(!noCandleCheck){
+            if(c2>l2){ rawSignal='long'; priceLevel=l2; }
+        } else {
+            rawSignal='long'; priceLevel=l2;
+        }
+    }
+    
+    if(!rawSignal) return null;
+    return {type:rawSignal, priceLevel:priceLevel, barIndex:idx};
+}
 function sendTgMessage(text,attempt){attempt=attempt||1;if(!notificationsConfig.telegram.enabled||!notificationsConfig.telegram.botToken||!notificationsConfig.telegram.chatId)return;tgPendingQueue.push({text:text,attempt:attempt,timestamp:Date.now()});if(!tgProcessing)processTgQueue()}
 async function processTgQueue(){if(tgPendingQueue.length===0){tgProcessing=false;return}tgProcessing=true;var now=Date.now();tgPendingQueue=tgPendingQueue.filter(function(i){return now-i.timestamp<60000});if(tgPendingQueue.length===0){tgProcessing=false;return}var item=tgPendingQueue.shift();var maxRetries=notificationsConfig.telegram.retries||2;var timeout=(notificationsConfig.telegram.timeout||15)*1000;var fullText=item.attempt>0?'Повтор #'+(item.attempt+1)+'\n'+item.text:item.text;try{var controller=new AbortController();var timer=setTimeout(function(){controller.abort()},timeout);var resp=await fetch('https://api.telegram.org/bot'+notificationsConfig.telegram.botToken+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:notificationsConfig.telegram.chatId,text:fullText,parse_mode:'HTML'}),signal:controller.signal});clearTimeout(timer);var result=await resp.json();if(result.ok){addLog('Telegram: доставлено','tg_sent')}else{throw new Error(result.description||'HTTP '+resp.status)}}catch(err){addLog('Telegram: '+err.message,'tg_error');if(item.attempt<maxRetries){await new Promise(function(r){setTimeout(r,3000)});tgPendingQueue.unshift({text:item.text,attempt:item.attempt+1,timestamp:Date.now()})}else{addLog('Telegram: превышено повторов','error')}}finally{if(tgPendingQueue.length>0)setTimeout(function(){processTgQueue()},1500);else{tgProcessing=false}}}
 function handleSignal(signal,barIndex){
@@ -912,6 +949,10 @@ async function loadPineScript(pineSource, inputs) {
         var opts = inputs ? { inputs: inputs } : {};
         var runResult = ResinBridge.run(result, barsObj, opts);
         var viz = runResult.viz || runResult;
+        
+        // ═══════ ПАТЧ 3: КЭШ RUNRESULT ═══════
+        window.__pineLastRun = { n: chartBars.length, res: runResult };
+        
         pineVizHandle = ResinBridge.applyResinViz(lwcChart, viz, barsObj, { mainSeries: false });
         window.__pineLastViz = viz;
 
@@ -3678,153 +3719,63 @@ var _pineLastSignalTime = 0;
 // ═══════ ГЛОБАЛЬНЫЕ PINE-СИГНАЛЫ для detectFractalSignalRaw() ═══════
 var _pineGlobalSignal = null;  // {type: 'long'/'short', priceLevel, barIndex}
 var _pineGlobalSignalTime = 0;
+var _pineLastSignalBarTime = 0;  // ═══════ ДЕДУП ПО ВРЕМЕНИ БАРА ═══════
 
 function processPineSignalsOnNewBar(barIndex) {
     if (!window.__pineCurrentSource) return;
     if (!strategyFlags.pineSignalsEnabled) return;
     if (!botActive) return;  // ═══════ БОТ ВЫКЛ — ТОЛЬКО ИНДИКАЦИЯ ═══════
-    if (!chartBars || barIndex >= chartBars.length - 1) return;
+    if (!chartBars || !chartBars.length) return;
+    barIndex = Math.min(barIndex, chartBars.length - 1);  // ═══════ КЛАМП ИНДЕКСА ═══════
 
-    try {
-        var startIdx = Math.max(0, barIndex - 99);
-        var barsSlice = chartBars.slice(startIdx, barIndex + 1);
+    // ═══════ ПАТЧ 3: ПЕРЕИСПОЛЬЗУЕМ КЭШ ═══════
+    var cache = window.__pineLastRun;
+    if (!cache || !cache.res) return;
+    var runResult = cache.res;
+    var localIdx = Math.min(barIndex, cache.n - 1);  // ═══════ ИНДЕКС ИЗ КЭША ═══════
+    
+    var viz = runResult.viz || runResult;
+    var shapes = viz?.shapes || [];
 
-        var barsObj = {
-            time:  barsSlice.map(function(b){ return b.time * 1000; }),
-            open:  barsSlice.map(function(b){ return b.open; }),
-            high:  barsSlice.map(function(b){ return b.high; }),
-            low:   barsSlice.map(function(b){ return b.low; }),
-            close: barsSlice.map(function(b){ return b.close; }),
-            volume:barsSlice.map(function(b){ return b.volume || 0; })
-        };
+    if (shapes.length === 0) return;
 
-        if (barsObj.time.length === 0) return;
+    var longSignal = false, shortSignal = false;
+    var signalBarOffset = 0;
 
-        var result = ResinBridge.transpile(window.__pineCurrentSource);
-        if (!result.ok) return;
+    for (var checkOffset = 0; checkOffset <= 3; checkOffset++) {
+        var checkIdx = localIdx - checkOffset;
+        if (checkIdx < 0) break;
 
-        var runResult = ResinBridge.run(result, barsObj, {});
-        var viz = runResult?.viz || runResult;
-        var shapes = viz?.shapes || [];
-
-        if (shapes.length === 0) return;
-
-        var localIdx = barIndex - startIdx;
-        var longSignal = false, shortSignal = false;
-        var signalBarOffset = 0;
-
-        for (var checkOffset = 0; checkOffset <= 3; checkOffset++) {
-            var checkIdx = localIdx - checkOffset;
-            if (checkIdx < 0) break;
-
-            shapes.forEach(function(shape) {
-                var text = (shape.text || '').toUpperCase();
-                if (shape.condition[checkIdx] === true) {
-                    if (text === 'BUY' || text === 'LONG' || text === 'L') longSignal = true;
-                    if (text === 'SELL' || text === 'SHORT' || text === 'S') shortSignal = true;
-                }
-            });
-            if (longSignal || shortSignal) break;
-        }
-
-        if (!longSignal && !shortSignal) return;
-
-        // ═══════ ЗАЩИТА ТОЛЬКО ПО ТАЙМАУТУ 60 СЕКУНД ═══════
-        var now = Date.now();
-        if (now - _pineLastSignalTime < 60000) return;
-        _pineLastSignalTime = now;
-
-        if (longSignal) {
-            _pineLastLongBar = barIndex - signalBarOffset;
-            var entryPrice = chartBars[barIndex - signalBarOffset].close;
-            var size = getBaseRiskAmount() / entryPrice;
-            var slPct = (slConfig && slConfig.value != null) ? parseFloat(slConfig.value) / 100 : 0.01;
-            var tpPct = (tpConfig && tpConfig.value != null) ? parseFloat(tpConfig.value) / 100 : 0;
-            var sl = entryPrice * (1 - slPct);
-            var tp = tpPct > 0 ? entryPrice * (1 + tpPct) : NaN;
-
-            addLog('🟢 Pine LONG сигнал | цена: ' + entryPrice.toFixed(2) + ' | SL: ' + sl.toFixed(2) + (tpPct>0?' | TP: '+tp.toFixed(2):''), 'pine');
-
-            if (multiModeConfig.mode === 'off') {
-                if (!hasAnyPosition()) {
-                    addLog('🟢 Pine LONG | открытие позиции', 'trade');
-                    openPosition('long', entryPrice, barIndex - signalBarOffset, false, size);
-                } else {
-                    addLog('⚠️ Pine LONG пропущен (уже есть позиция)', 'warning');
-                }
-            } else if (multiModeConfig.mode === 'add') {
-                addLog('🟢 Pine LONG | открытие позиции (add)', 'trade');
-                openPosition('long', entryPrice, barIndex - signalBarOffset, false, size);
-            } else if (multiModeConfig.mode === 'exclude') {
-                var oppP = getPositionsBySide('short');
-                if (oppP.length > 0) {
-                    if (strategyFlags.excludeOnlyOpposite) {
-                        closeOppositePositions('long', currentPrice, 'Исключение (противоп.)');
-                    } else {
-                        closeAllPositions(currentPrice, 'Исключение');
-                    }
-                }
-                addLog('🟢 Pine LONG | открытие позиции (exclude)', 'trade');
-                openPosition('long', entryPrice, barIndex - signalBarOffset, false, size);
+        shapes.forEach(function(shape) {
+            var text = (shape.text || '').toUpperCase();
+            if (shape.condition[checkIdx] === true) {
+                if (text === 'BUY' || text === 'LONG' || text === 'L') longSignal = true;
+                if (text === 'SELL' || text === 'SHORT' || text === 'S') shortSignal = true;
             }
-            
-            // ═══════ СОХРАНЯЕМ В ГЛОБАЛЬНУЮ ПЕРЕМЕННУЮ ═══════
-            _pineGlobalSignal = {
-                type: 'long',
-                priceLevel: entryPrice,
-                barIndex: barIndex - signalBarOffset,
-                isPine: true  // ═══════ НЕ ПОКАЗЫВАТЬ [BS=x] ═══════
-            };
-            _pineGlobalSignalTime = Date.now();
-        }
-
-        if (shortSignal) {
-            _pineLastShortBar = barIndex - signalBarOffset;
-            var entryPrice = chartBars[barIndex - signalBarOffset].close;
-            var size = getBaseRiskAmount() / entryPrice;
-            var slPct = (slConfig && slConfig.value != null) ? parseFloat(slConfig.value) / 100 : 0.01;
-            var tpPct = (tpConfig && tpConfig.value != null) ? parseFloat(tpConfig.value) / 100 : 0;
-            var sl = entryPrice * (1 + slPct);
-            var tp = tpPct > 0 ? entryPrice * (1 - tpPct) : NaN;
-
-            addLog('🔴 Pine SHORT сигнал | цена: ' + entryPrice.toFixed(2) + ' | SL: ' + sl.toFixed(2) + (tpPct>0?' | TP: '+tp.toFixed(2):''), 'pine');
-
-            if (multiModeConfig.mode === 'off') {
-                if (!hasAnyPosition()) {
-                    addLog('🔴 Pine SHORT | открытие позиции', 'trade');
-                    openPosition('short', entryPrice, barIndex - signalBarOffset, false, size);
-                } else {
-                    addLog('⚠️ Pine SHORT пропущен (уже есть позиция)', 'warning');
-                }
-            } else if (multiModeConfig.mode === 'add') {
-                addLog('🔴 Pine SHORT | открытие позиции (add)', 'trade');
-                openPosition('short', entryPrice, barIndex - signalBarOffset, false, size);
-            } else if (multiModeConfig.mode === 'exclude') {
-                var oppP = getPositionsBySide('long');
-                if (oppP.length > 0) {
-                    if (strategyFlags.excludeOnlyOpposite) {
-                        closeOppositePositions('short', currentPrice, 'Исключение (противоп.)');
-                    } else {
-                        closeAllPositions(currentPrice, 'Исключение');
-                    }
-                }
-                addLog('🔴 Pine SHORT | открытие позиции (exclude)', 'trade');
-                openPosition('short', entryPrice, barIndex - signalBarOffset, false, size);
-            }
-            
-            // ═══════ СОХРАНЯЕМ В ГЛОБАЛЬНУЮ ПЕРЕМЕННУЮ ═══════
-            _pineGlobalSignal = {
-                type: 'short',
-                priceLevel: entryPrice,
-                barIndex: barIndex - signalBarOffset,
-                isPine: true  // ═══════ НЕ ПОКАЗЫВАТЬ [BS=x] ═══════
-            };
-            _pineGlobalSignalTime = Date.now();
-        }
-
-    } catch (e) {
-        addLog('❌ Pine-сигнал ошибка: ' + e.message, 'error');
+        });
+        if (longSignal || shortSignal) { signalBarOffset = checkOffset; break; }
     }
+
+    if (!longSignal && !shortSignal) return;
+
+    // ═══════ ДЕДУП ПО ВРЕМЕНИ БАРА (Патч 2) ═══════
+    var sigTime = chartBars[barIndex - signalBarOffset].time;
+    if (sigTime === window._pineLastSignalBarTime) return;
+    window._pineLastSignalBarTime = sigTime;
+
+    // ═══════ ТОЛЬКО ФИКСАЦИЯ СИГНАЛА (торговля в processStrategyOnNewBar) ═══════
+    var type = longSignal ? 'long' : 'short';
+    var entryPrice = chartBars[barIndex - signalBarOffset].close;
+
+    _pineGlobalSignal = {
+        type: type,
+        priceLevel: entryPrice,
+        barIndex: barIndex - signalBarOffset,
+        isPine: true
+    };
+    _pineGlobalSignalTime = Date.now();
+
+    addLog((type === 'long' ? '🟢 Pine LONG' : '🔴 Pine SHORT') + ' сигнал | цена: ' + entryPrice.toFixed(2), 'pine');
 }
 
 
@@ -3984,6 +3935,930 @@ async function changeInstrument(symbol){
 }
 
 boot();
+</script>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     ПАТЧ ИНДИКАЦИИ РЕЖИМОВ v0.64 — 4 режима (Pine/Фракталы × Бот вкл/выкл)
+     ═══════════════════════════════════════════════════════════════════════════ -->
+<style>
+/* ── скроллбары в палитре приложения ── */
+.log-area::-webkit-scrollbar,#tradesTableBody::-webkit-scrollbar,
+.card div::-webkit-scrollbar,#modeMatrixPanel::-webkit-scrollbar{width:10px;height:10px}
+.log-area::-webkit-scrollbar-track,#modeMatrixPanel::-webkit-scrollbar-track,
+.card div::-webkit-scrollbar-track{background:#eef2f7;border-radius:8px}
+.log-area::-webkit-scrollbar-thumb,#modeMatrixPanel::-webkit-scrollbar-thumb,
+.card div::-webkit-scrollbar-thumb{background:linear-gradient(180deg,#60a5fa,#2563eb);border:2px solid #eef2f7;border-radius:8px}
+.log-area::-webkit-scrollbar-thumb:hover,#modeMatrixPanel::-webkit-scrollbar-thumb:hover,
+.card div::-webkit-scrollbar-thumb:hover{background:linear-gradient(180deg,#3b82f6,#1d4ed8)}
+.log-area,#modeMatrixPanel,.card div{scrollbar-width:thin;scrollbar-color:#2563eb #eef2f7}
+
+/* ── матрица режимов ── */
+#modeMatrixPanel{background:linear-gradient(135deg,#f8fbff,#eef4fb);border:1px solid #cfe0f5;
+  border-radius:22px;padding:14px 18px;margin-top:14px;overflow-x:auto}
+.mm-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.mm-title{font-size:.8rem;font-weight:700;color:#1e4b8f;letter-spacing:.3px}
+.mm-live{font-size:.68rem;font-weight:700;padding:4px 12px;border-radius:20px;
+  background:#dbeafe;color:#1e40af;border:1px solid #93c5fd}
+.mm-sound{margin-left:auto;padding:6px 14px;font-size:.7rem;font-weight:700;min-width:auto;flex:0 0 auto;
+  border-radius:20px;border:1px solid #cbd5e1;background:#fff;color:#475569;cursor:pointer;transition:.18s}
+.mm-sound.on{background:#dcfce7;border-color:#22c55e;color:#166534}
+.mm-sound:hover{transform:translateY(-1px);filter:brightness(.97)}
+.mm-table{width:100%;border-collapse:separate;border-spacing:0 6px;font-size:.74rem;min-width:620px}
+.mm-table th{text-align:left;padding:0 10px 4px;font-size:.63rem;font-weight:700;
+  letter-spacing:.6px;color:#64748b;text-transform:uppercase;border:0}
+.mm-row td{background:#fff;padding:9px 10px;border-top:1px solid #e2edf2;border-bottom:1px solid #e2edf2;
+  color:#334155;transition:.2s}
+.mm-row td:first-child{border-left:1px solid #e2edf2;border-radius:14px 0 0 14px}
+.mm-row td:last-child{border-right:1px solid #e2edf2;border-radius:0 14px 14px 0}
+.mm-row.active td{background:linear-gradient(90deg,#eff6ff,#fff);border-color:#93c5fd;color:#0f2b3d;font-weight:600}
+.mm-row.active td:first-child{border-left:4px solid #2563eb}
+.mm-pill{display:inline-block;padding:2px 9px;border-radius:12px;font-size:.66rem;font-weight:700}
+.mm-on{background:#dcfce7;color:#166534}.mm-off{background:#f1f5f9;color:#64748b}
+.mm-badge{display:inline-block;padding:3px 10px;border-radius:12px;font-size:.63rem;font-weight:700;
+  background:#f1f5f9;color:#94a3b8}
+.mm-row.active .mm-badge{background:#2563eb;color:#fff;box-shadow:0 2px 8px rgba(37,99,235,.28)}
+.mm-diag{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.mm-chip{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.66rem;padding:5px 11px;
+  border-radius:14px;background:#fff;border:1px solid #e2edf2;color:#475569}
+.mm-chip b{color:#0f2b3d}
+.mm-chip.ok{border-color:#86efac;background:#f0fdf4;color:#166534}
+.mm-chip.bad{border-color:#fecaca;background:#fef2f2;color:#b91c1c}
+@media(max-width:768px){#modeMatrixPanel{padding:12px 14px}.mm-table{font-size:.68rem}}
+</style>
+
+<script>
+(function(){
+'use strict';
+
+/* ═══════ 1. ЕДИНЫЙ ИСТОЧНИК ИНДИКАЦИИ (6 состояний из таблицы) ═══════ */
+var LABELS = {
+  pineIdle:  { cls:'signal-badge signal-wait',  html:'📊 Pine-скрипт' },
+  pineLong:  { cls:'signal-badge signal-long',  html:'🟢 Pine LONG'   },
+  pineShort: { cls:'signal-badge signal-short', html:'🔴 Pine SHORT'  },
+  frIdle:    { cls:'signal-badge signal-wait',  html:'⚪ НЕТ СИГНАЛА' },
+  frLong:    { cls:'signal-badge signal-long',  html:'🟢 LONG'        },
+  frShort:   { cls:'signal-badge signal-short', html:'🔴 SHORT'       }
+};
+
+var _lastHandledKey   = null;   // дедуп ТОРГОВЛИ (по времени сигнального бара)
+var _lastIndicatedKey = null;   // дедуп ЛОГА индикации при выключенном боте
+var _soundOn = true, _actx = null;
+
+function isPineMode(){
+  return !!(strategyFlags && strategyFlags.pineSignalsEnabled && window.__pineCurrentSource);
+}
+
+function applySignalLabel(pine, signal){
+  var el = document.getElementById('signalLabel');
+  if(!el) return;
+  var key = pine
+    ? (signal ? (signal.type==='long'?'pineLong':'pineShort') : 'pineIdle')
+    : (signal ? (signal.type==='long'?'frLong':'frShort')     : 'frIdle');
+  var L = LABELS[key];
+  if(el.innerHTML !== L.html){ el.className = L.cls; el.innerHTML = L.html; }
+  var det = document.getElementById('signalDetails');
+  if(det){
+    if(signal){
+      det.innerHTML = (pine?'📊 Источник: <b>Pine-скрипт</b>':'🔍 Источник: <b>Williams Fractals</b>')
+        + ' | уровень <b>'+signal.priceLevel.toFixed(2)+'</b>'
+        + ' | бар #'+signal.barIndex
+        + ' | '+(botActive?'🤖 <b>сделки разрешены</b>':'👁️ <b>только индикация</b>');
+    } else {
+      det.innerHTML = pine
+        ? '📊 Pine активен, сигнала на последних 4 барах нет'
+        : '🔍 Фрактальный детектор: L='+fractalPeriod+', backstep='+(noCandleCheck?0:userBackstep);
+    }
+  }
+}
+
+/* ═══════ 2. ЗВУК СИГНАЛА (по умолчанию Вкл, один видимый переключатель) ═══════ */
+function beep(type){
+  if(!_soundOn) return;
+  try{
+    if(!_actx){ var AC = window.AudioContext||window.webkitAudioContext; if(!AC) return; _actx = new AC(); }
+    if(_actx.state==='suspended') _actx.resume();
+    var t=_actx.currentTime, o=_actx.createOscillator(), g=_actx.createGain();
+    o.type='sine';
+    o.frequency.setValueAtTime(type==='long'?880:660,t);
+    o.frequency.exponentialRampToValueAtTime(type==='long'?1320:440,t+0.07);
+    g.gain.setValueAtTime(0.0001,t);
+    g.gain.exponentialRampToValueAtTime(0.06,t+0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+0.11);
+    o.connect(g); g.connect(_actx.destination); o.start(t); o.stop(t+0.12);
+  }catch(e){}
+}
+document.addEventListener('pointerdown',function(){ if(_soundOn&&_actx&&_actx.state==='suspended')_actx.resume(); },{passive:true});
+
+/* ═══════ 3. ДЕТЕКТОР PINE — БЕЗ botActive, БЕЗ торговли, БЕЗ дублей ═══════ */
+function detectPineSignal(barIndex){
+  if(!isPineMode()) return null;
+  if(typeof chartBars==='undefined' || !chartBars || !chartBars.length) return null;
+  var cache = window.__pineLastRun;
+  if(!cache || !cache.res) return null;
+  var viz = cache.res.viz || cache.res;
+  var shapes = (viz && viz.shapes) || [];
+  if(!shapes.length) return null;
+
+  var maxIdx = Math.min(cache.n||chartBars.length, chartBars.length) - 1;
+  if(maxIdx < 0) return null;
+  var idx = Math.min(barIndex==null ? maxIdx : barIndex, maxIdx);
+
+  for(var off=0; off<=3; off++){
+    var i = idx - off;
+    if(i < 0) break;
+    var L=false, S=false;
+    for(var k=0;k<shapes.length;k++){
+      var sh = shapes[k];
+      if(!sh.condition || sh.condition[i] !== true) continue;
+      var t = String(sh.text || sh.title || '').toUpperCase();
+      if(t==='BUY'||t==='LONG'||t==='L')       L=true;
+      else if(t==='SELL'||t==='SHORT'||t==='S') S=true;
+      else if(/up$/.test(sh.style||'')   || sh.location==='belowbar') L=true;
+      else if(/down$/.test(sh.style||'') || sh.location==='abovebar') S=true;
+    }
+    if(!L && !S) continue;
+    var type = (L&&S) ? (chartBars[i].close>=chartBars[i].open?'long':'short') : (L?'long':'short');
+    return { type:type, priceLevel:chartBars[i].close, barIndex:i,
+             barTime:chartBars[i].time, isPine:true, offset:off };
+  }
+  return null;
+}
+
+window.processPineSignalsOnNewBar = function(barIndex){
+  var s = detectPineSignal(barIndex);
+  window._pineGlobalSignal = s;
+  window._pineGlobalSignalTime = s ? Date.now() : 0;
+  return s;
+};
+
+/* ═══════ 4. ГЛАВНЫЙ ОБРАБОТЧИК БАРА — 4 режима таблицы ═══════ */
+window.processStrategyOnNewBar = function(barIndex, barCloseTime){
+  if(lastProcessedCandleTime === barCloseTime) return;
+  lastProcessedCandleTime = barCloseTime;
+
+  var pine   = isPineMode();
+  var signal = pine ? detectPineSignal(barIndex) : detectFractalSignalRaw();
+  if(signal) signal.isPine = pine;
+
+  applySignalLabel(pine, signal);
+  window._pineGlobalSignal     = pine ? signal : null;
+  window._pineGlobalSignalTime = signal ? Date.now() : 0;
+
+  if(signal){
+    var key = pine ? ('p:'+signal.barTime) : ('f:'+signal.barIndex);
+    if(botActive){
+      if(_lastHandledKey !== key){
+        _lastHandledKey = key;
+        handleSignal(signal, signal.barIndex);
+        applySignalLabel(pine, signal);
+        beep(signal.type);
+      }
+    }else{
+      if(_lastIndicatedKey !== key){
+        _lastIndicatedKey = key;
+        addLog((pine?'📊 Pine ':'🔍 Фрактал ')+(signal.type==='long'?'🟢 LONG':'🔴 SHORT')
+          +' | индикация (бот выкл) | уровень '+signal.priceLevel.toFixed(2),'signal');
+        beep(signal.type);
+        if(notificationsConfig.telegram.signalNotify === 'all'){
+          sendTgMessage('👁️ ИНДИКАЦИЯ '+(signal.type==='long'?'LONG':'SHORT')
+            +'\n'+currentInstrument+' | '+selectedTimeframe
+            +'\nИсточник: '+(pine?'Pine':'Fractals')
+            +'\nУровень: '+signal.priceLevel.toFixed(2)
+            +'\n🕐 '+formatTimeMsk()+'\nБот выключен — сделка не открывалась');
+        }
+      }
+    }
+  }
+
+  checkExitConditions();
+  updateUI();
+  renderModeMatrix();
+};
+
+function refreshSignalIndication(){
+  var pine = isPineMode();
+  var sig  = pine ? detectPineSignal(chartBars && chartBars.length ? chartBars.length-1 : 0)
+                  : detectFractalSignalRaw();
+  applySignalLabel(pine, sig);
+  renderModeMatrix();
+}
+window.refreshSignalIndication = refreshSignalIndication;
+
+/* ═══════ 5. ПАНЕЛЬ МАТРИЦЫ РЕЖИМОВ ═══════ */
+var ROWS = [
+  { pine:true,  bot:false, beh:'📊 Pine-скрипт / 🟢 Pine LONG / 🔴 Pine SHORT', st:'✅ ТОЛЬКО ИНДИКАЦИЯ' },
+  { pine:true,  bot:true,  beh:'🟢 Pine LONG / 🔴 Pine SHORT + открытие позиции', st:'✅ Pine работает (сделки)' },
+  { pine:false, bot:false, beh:'⚪ НЕТ СИГНАЛА / 🟢 LONG / 🔴 SHORT', st:'✅ Фракталы (индикация)' },
+  { pine:false, bot:true,  beh:'🟢 LONG / 🔴 SHORT + открытие позиции', st:'✅ Фракталы (сделки)' }
+];
+
+function buildModeMatrix(){
+  if(document.getElementById('modeMatrixPanel')) return;
+  var anchor = document.getElementById('botModeIndicator');
+  var host = anchor ? anchor.closest('.flex-row') : null;
+  if(!host || !host.parentNode) return;
+  var panel = document.createElement('div');
+  panel.id = 'modeMatrixPanel';
+  panel.innerHTML =
+    '<div class="mm-head"><span class="mm-title">📊 ТАБЛИЦА РЕЖИМОВ</span>'
+    + '<span class="mm-live" id="mmLive">—</span>'
+    + '<button class="mm-sound on" id="mmSound" title="Звук сигнала">🔔 Звук: Вкл</button></div>'
+    + '<table class="mm-table"><thead><tr>'
+    + '<th style="width:90px">✅ Pine</th><th style="width:90px">Бот</th>'
+    + '<th>Поведение</th><th style="width:210px">Статус</th></tr></thead>'
+    + '<tbody id="mmBody"></tbody></table>'
+    + '<div class="mm-diag" id="mmDiag"></div>';
+  host.parentNode.insertBefore(panel, host.nextSibling);
+
+  document.getElementById('mmSound').addEventListener('click', function(){
+    _soundOn = !_soundOn;
+    this.className = 'mm-sound' + (_soundOn?' on':'');
+    this.textContent = _soundOn ? '🔔 Звук: Вкл' : '🔕 Звук: Выкл';
+    if(_soundOn) beep('long');
+    addLog('Звук сигналов: ' + (_soundOn?'Вкл':'Выкл'), 'settings');
+  });
+}
+
+function renderModeMatrix(){
+  var body = document.getElementById('mmBody');
+  if(!body) return;
+  var pine = isPineMode(), bot = !!botActive;
+  var activeIdx = pine ? (bot?1:0) : (bot?3:2);
+  var html = '';
+  for(var i=0;i<ROWS.length;i++){
+    var r = ROWS[i], on = (i===activeIdx);
+    html += '<tr class="mm-row'+(on?' active':'')+'">'
+      + '<td><span class="mm-pill '+(r.pine?'mm-on':'mm-off')+'">'+(r.pine?'ВКЛ':'ВЫКЛ')+'</span></td>'
+      + '<td><span class="mm-pill '+(r.bot?'mm-on':'mm-off')+'">'+(r.bot?'✅ ВКЛ':'❌ ВЫКЛ')+'</span></td>'
+      + '<td>'+r.beh+'</td>'
+      + '<td>'+r.st+' <span class="mm-badge">'+(on?'АКТИВЕН':'—')+'</span></td></tr>';
+  }
+  body.innerHTML = html;
+
+  var live = document.getElementById('mmLive');
+  if(live) live.textContent = 'РЕЖИМ ' + (activeIdx+1) + ' / 4 · ' + ROWS[activeIdx].st.replace('✅ ','');
+
+  var diag = document.getElementById('mmDiag');
+  if(diag){
+    var cache = window.__pineLastRun;
+    var cn = cache ? cache.n : null, bn = (typeof chartBars!=='undefined'&&chartBars)?chartBars.length:0;
+    var aligned = cn !== null && cn === bn;
+    var sig = pine ? detectPineSignal(bn?bn-1:0) : detectFractalSignalRaw();
+    var chips = [
+      { t:'Источник: <b>'+(pine?'Pine':'Fractals')+'</b>', ok:true },
+      { t:'Кэш Pine: <b>'+(cn===null?'нет':cn)+'</b> / баров <b>'+bn+'</b>', ok: pine?aligned:true },
+      { t:'Сигнал: <b>'+(sig?(sig.type==='long'?'🟢 LONG':'🔴 SHORT'):'нет')+'</b>', ok:true },
+      { t:'Сделка: <b>'+(bot?'разрешена':'заблокирована')+'</b>', ok:true },
+      { t:'Позиций: <b>'+positions.length+'</b>', ok:true }
+    ];
+    if(pine && cn!==null && !aligned) chips.push({ t:'⚠️ кэш отстаёт — сигнал берётся по длине кэша', ok:false });
+    diag.innerHTML = chips.map(function(c){
+      return '<span class="mm-chip'+(c.ok?' ok':' bad')+'">'+c.t+'</span>';
+    }).join('');
+  }
+}
+
+/* ═══════ 6. ХУКИ: индикация обновляется сразу при смене режима ═══════ */
+function wrap(name, after){
+  var orig = window[name];
+  if(typeof orig !== 'function') return;
+  window[name] = function(){
+    var r = orig.apply(this, arguments);
+    try{ after(); }catch(e){}
+    return r;
+  };
+}
+wrap('startBot', function(){ _lastHandledKey=null; refreshSignalIndication(); });
+wrap('stopBot',  function(){ _lastHandledKey=null; _lastIndicatedKey=null; refreshSignalIndication(); });
+wrap('updateUI', function(){ renderModeMatrix(); });
+
+(function(){
+  var origLoad = window.loadPineScript;
+  if(typeof origLoad === 'function'){
+    window.loadPineScript = function(){
+      var p = origLoad.apply(this, arguments);
+      if(p && typeof p.then === 'function') p.then(function(){ refreshSignalIndication(); }, function(){});
+      else refreshSignalIndication();
+      return p;
+    };
+  }
+})();
+
+['checkboxPineSignals','clearIndicatorBtn','loadIndicatorBtn','applyPineInputsBtn'].forEach(function(id){
+  var el = document.getElementById(id);
+  if(el) el.addEventListener('change', function(){ setTimeout(refreshSignalIndication, 60); });
+  if(el && el.tagName === 'BUTTON') el.addEventListener('click', function(){ setTimeout(refreshSignalIndication, 400); });
+});
+
+/* ═══════ 7. СТАРТ ═══════ */
+function boot(){
+  buildModeMatrix();
+  refreshSignalIndication();
+  setInterval(function(){
+    if(!botActive) refreshSignalIndication(); else renderModeMatrix();
+  }, 2000);
+  addLog('✅ Индикация режимов v0.64: 4 режима (Pine/Фракталы × Бот вкл/выкл)', 'settings');
+}
+if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(boot, 800); });
+else setTimeout(boot, 800);
+
+})();
+</script>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════════
+     БЛОКИРОВКА «▶ Запустить» В ПАНЕЛИ СКРИПТ-ПРОФИЛЯ  ·  v0.62
+     ═══════════════════════════════════════════════════════════════════════════════ -->
+<style>
+/* ── заблокированная кнопка запуска ── */
+#runScriptFunctionBtn.sl-locked{
+  opacity:.5!important;
+  cursor:not-allowed!important;
+  pointer-events:none!important;
+  filter:grayscale(.45);
+  background:#f1f5f9!important;
+  border-color:#cbd5e1!important;
+  color:#64748b!important;
+  box-shadow:none!important;
+  transform:none!important;
+}
+.sl-btn-wrap{position:relative;display:inline-flex;flex:0 0 auto;align-items:center}
+.sl-btn-wrap > button{flex:1 1 auto}
+.sl-shield{
+  position:absolute;inset:-2px;border-radius:40px;cursor:not-allowed;z-index:5;
+  background:transparent;
+}
+.sl-btn-wrap.shake{animation:slShake .42s cubic-bezier(.36,.07,.19,.97)}
+@keyframes slShake{
+  10%,90%{transform:translateX(-2px)}
+  20%,80%{transform:translateX(3px)}
+  30%,50%,70%{transform:translateX(-5px)}
+  40%,60%{transform:translateX(5px)}
+}
+
+/* ── бейдж состояния ── */
+#scriptLaunchPanel > div:first-child{
+  display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+}
+.sl-badge{
+  display:inline-flex;align-items:center;gap:6px;
+  padding:4px 13px;border-radius:30px;font-size:.68rem;font-weight:700;
+  letter-spacing:.3px;white-space:nowrap;transition:.25s;
+  border:1px solid #fca5a5;color:#b91c1c;
+  background:linear-gradient(135deg,#fee2e2,#fef3c7);
+  box-shadow:0 1px 4px rgba(185,28,28,.12);
+}
+.sl-badge.free{
+  border-color:#86efac;color:#166534;
+  background:linear-gradient(135deg,#dcfce7,#ecfccb);
+  box-shadow:0 1px 4px rgba(22,101,52,.1);
+}
+.sl-badge i{
+  width:7px;height:7px;border-radius:50%;background:currentColor;display:block;
+  animation:slPulse 1.8s ease-in-out infinite;
+}
+@keyframes slPulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* ── полоса причины блокировки ── */
+.sl-notice{
+  width:100%;display:flex;flex-wrap:wrap;align-items:center;gap:10px;
+  padding:10px 14px;border-radius:16px;font-size:.75rem;line-height:1.5;
+  border:1px solid #fca5a5;color:#7f1d1d;
+  background:linear-gradient(135deg,#fff1f2,#fffbeb);
+  animation:slIn .28s cubic-bezier(.2,.85,.2,1);
+}
+@keyframes slIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+.sl-notice b{color:#b91c1c}
+.sl-notice .sl-txt{flex:1;min-width:200px}
+.sl-notice button{
+  flex:0 0 auto;min-width:auto;padding:6px 14px;font-size:.7rem;border-radius:30px;
+  background:#dc2626;border:1px solid #dc2626;color:#fff;font-weight:700;cursor:pointer;
+  transition:.18s;
+}
+.sl-notice button:hover{filter:brightness(1.08);transform:translateY(-1px)}
+
+/* ── заблокированные параметры ── */
+#scriptParamsPanel.sl-params-locked{opacity:.5;pointer-events:none;filter:grayscale(.4)}
+#scriptFunctionSelect.sl-select-locked{
+  border-color:#fca5a5!important;background:#fff7ed!important;color:#9a3412!important;
+}
+
+/* ── тост ── */
+.sl-toasts{
+  position:fixed;right:18px;bottom:18px;z-index:9999;
+  display:flex;flex-direction:column;gap:8px;max-width:min(360px,92vw);
+}
+.sl-toast{
+  display:flex;align-items:flex-start;gap:9px;padding:11px 15px;border-radius:16px;
+  background:#fff;border:1px solid #fca5a5;border-left:4px solid #dc2626;
+  box-shadow:0 8px 26px -10px rgba(127,29,29,.4);
+  font-size:.76rem;line-height:1.5;color:#7f1d1d;
+  animation:slToastIn .3s cubic-bezier(.2,.85,.2,1);
+}
+.sl-toast.out{animation:slToastOut .25s forwards}
+@keyframes slToastIn{from{opacity:0;transform:translateX(26px)}to{opacity:1;transform:none}}
+@keyframes slToastOut{to{opacity:0;transform:translateX(26px)}}
+.sl-toast span{flex:1}
+
+/* ── скроллбары ── */
+#scriptParamsPanel::-webkit-scrollbar,#scriptLaunchPanel::-webkit-scrollbar{width:9px;height:9px}
+#scriptParamsPanel::-webkit-scrollbar-track,#scriptLaunchPanel::-webkit-scrollbar-track{background:#fde9c8;border-radius:8px}
+#scriptParamsPanel::-webkit-scrollbar-thumb,#scriptLaunchPanel::-webkit-scrollbar-thumb{
+  background:linear-gradient(180deg,#fbbf24,#f59e0b);border:2px solid #fde9c8;border-radius:8px}
+#scriptParamsPanel::-webkit-scrollbar-thumb:hover,#scriptLaunchPanel::-webkit-scrollbar-thumb:hover{
+  background:linear-gradient(180deg,#f59e0b,#d97706)}
+#scriptParamsPanel,#scriptLaunchPanel{scrollbar-width:thin;scrollbar-color:#f59e0b #fde9c8}
+
+@media(max-width:768px){
+  .sl-toasts{right:10px;left:10px;bottom:10px;max-width:none}
+  .sl-notice{font-size:.7rem;padding:9px 12px}
+  .sl-badge{font-size:.62rem;padding:3px 10px}
+}
+</style>
+
+<script>
+(function(){
+'use strict';
+
+var BTN='runScriptFunctionBtn', PANEL='scriptLaunchPanel', SEL='scriptFunctionSelect',
+    STATUS='scriptLaunchStatus', PARAMS='scriptParamsPanel';
+
+var _locked=null, _origHTML=null, _origStatus=null, _busy=false,
+    _wrap=null, _shield=null, _badge=null, _notice=null, _toasts=null;
+
+function botOn(){ try{ return typeof botActive!=='undefined' && !!botActive; }catch(e){ return false; } }
+function pineFlag(){ try{ return typeof strategyFlags!=='undefined' && !!strategyFlags.pineSignalsEnabled; }catch(e){ return false; } }
+function pineTrading(){ try{ return typeof __pineTradingActive!=='undefined' && !!__pineTradingActive; }catch(e){ return false; } }
+function pineSource(){ return !!window.__pineCurrentSource; }
+
+function lockState(){
+  if(pineTrading()) return true;
+  if(botOn() && pineFlag()) return true;
+  if(botOn() && pineFlag() && pineSource()) return true;
+  return false;
+}
+
+function log(msg,type){ try{ if(typeof addLog==='function') addLog(msg,type||'warning'); }catch(e){} }
+
+function toast(text){
+  if(!_toasts){
+    _toasts=document.createElement('div');
+    _toasts.className='sl-toasts';
+    document.body.appendChild(_toasts);
+  }
+  while(_toasts.children.length>=3) _toasts.removeChild(_toasts.firstChild);
+  var t=document.createElement('div');
+  t.className='sl-toast';
+  t.innerHTML='<b>🔒</b><span></span>';
+  t.lastChild.textContent=text;
+  _toasts.appendChild(t);
+  setTimeout(function(){
+    t.classList.add('out');
+    setTimeout(function(){ if(t.parentNode) t.parentNode.removeChild(t); },260);
+  },3200);
+}
+
+function build(){
+  var btn=document.getElementById(BTN), panel=document.getElementById(PANEL);
+  if(!btn||!panel) return false;
+
+  if(!_wrap || !btn.parentNode || btn.parentNode!==_wrap){
+    _wrap=document.createElement('span');
+    _wrap.className='sl-btn-wrap';
+    btn.parentNode.insertBefore(_wrap,btn);
+    _wrap.appendChild(btn);
+  }
+  if(_origHTML===null) _origHTML=btn.innerHTML;
+
+  if(!_shield){
+    _shield=document.createElement('span');
+    _shield.className='sl-shield';
+    _shield.title='Заблокировано: активна Pine-торговля.';
+    _shield.addEventListener('click',function(ev){
+      ev.preventDefault(); ev.stopPropagation();
+      blockedFeedback();
+    });
+  }
+
+  var head=panel.children[0];
+  if(head && (!_badge || _badge.parentNode!==head)){
+    _badge=document.createElement('span');
+    _badge.className='sl-badge';
+    _badge.innerHTML='<i></i><span></span>';
+    head.appendChild(_badge);
+  }
+
+  if(!_notice){
+    _notice=document.createElement('div');
+    _notice.className='sl-notice';
+    _notice.innerHTML='<span class="sl-txt"></span>';
+    var act=document.createElement('button');
+    act.type='button';
+    act.textContent='⏹️ Остановить бота';
+    act.addEventListener('click',function(){
+      if(typeof stopBot==='function'){
+        try{ stopBot(); }catch(e){}
+        setTimeout(apply,60);
+        toast('Бот остановлен — запуск функций разблокирован.');
+      }
+    });
+    _notice.appendChild(act);
+  }
+  return true;
+}
+
+function blockedFeedback(){
+  if(_wrap){
+    _wrap.classList.remove('shake');
+    void _wrap.offsetWidth;
+    _wrap.classList.add('shake');
+    setTimeout(function(){ _wrap && _wrap.classList.remove('shake'); },460);
+  }
+  toast('Запуск функций заблокирован: активна Pine-торговля.');
+  log('⛔ Запуск функции скрипт-профиля отклонён — активна Pine-торговля','warning');
+}
+
+function apply(){
+  if(_busy) return;
+  if(!build()) return;
+  _busy=true;
+  try{
+    var btn=document.getElementById(BTN),
+        panel=document.getElementById(PANEL),
+        sel=document.getElementById(SEL),
+        params=document.getElementById(PARAMS),
+        status=document.getElementById(STATUS);
+    var want=lockState();
+
+    if(want===_locked){
+      if(want){
+        if(_shield.parentNode!==_wrap) _wrap.appendChild(_shield);
+        if(!btn.classList.contains('sl-locked')) btn.classList.add('sl-locked');
+        if(_notice.parentNode!==panel) panel.insertBefore(_notice, params||panel.children[2]||null);
+      }
+      _busy=false; return;
+    }
+    _locked=want;
+
+    if(want){
+      btn.classList.add('sl-locked');
+      btn.disabled=true;
+      btn.setAttribute('aria-disabled','true');
+      btn.innerHTML='🔒 Запустить';
+      if(_shield.parentNode!==_wrap) _wrap.appendChild(_shield);
+
+      if(_badge){
+        _badge.className='sl-badge';
+        _badge.lastChild.textContent='ЗАБЛОКИРОВАНО';
+      }
+      if(_notice.parentNode!==panel){
+        var anchor=params||panel.children[2]||null;
+        panel.insertBefore(_notice,anchor);
+      }
+      _notice.firstChild.innerHTML='🔒 <b>Pine-торговля активна.</b> Запуск функций заблокирован.';
+
+      if(params) params.classList.add('sl-params-locked');
+      if(sel) sel.classList.add('sl-select-locked');
+      if(status){
+        if(_origStatus===null) _origStatus=status.textContent;
+        status.textContent='🔒 Заблокировано: Pine-торговля активна.';
+        status.style.color='#b91c1c';
+      }
+      log('🔒 Скрипт-профиль: кнопка «▶ Запустить» заблокирована','info');
+    }else{
+      btn.classList.remove('sl-locked');
+      btn.disabled=false;
+      btn.removeAttribute('aria-disabled');
+      btn.innerHTML=_origHTML||'▶ Запустить';
+      if(_shield.parentNode) _shield.parentNode.removeChild(_shield);
+
+      if(_badge){
+        _badge.className='sl-badge free';
+        _badge.lastChild.textContent='ГОТОВО';
+      }
+      if(_notice.parentNode) _notice.parentNode.removeChild(_notice);
+
+      if(params) params.classList.remove('sl-params-locked');
+      if(sel) sel.classList.remove('sl-select-locked');
+      if(status && _origStatus!==null){
+        if(String(status.textContent).indexOf('Заблокировано')!==-1){
+          status.textContent=_origStatus;
+          status.style.color='#92400e';
+        }
+        _origStatus=null;
+      }
+      log('🔓 Скрипт-профиль: кнопка «▶ Запустить» разблокирована','info');
+    }
+  }catch(e){}
+  _busy=false;
+}
+
+document.addEventListener('click',function(ev){
+  var t=ev.target;
+  if(!t || !t.closest) return;
+  var b=t.closest('#'+BTN);
+  if(!b) return;
+  if(lockState()){
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+    blockedFeedback();
+  }
+},true);
+
+document.addEventListener('keydown',function(ev){
+  if(ev.key!=='Enter' && ev.key!==' ') return;
+  var a=document.activeElement;
+  if(a && a.id===BTN && lockState()){
+    ev.preventDefault(); ev.stopImmediatePropagation();
+    blockedFeedback();
+  }
+},true);
+
+function wrapFn(name){
+  var orig=window[name];
+  if(typeof orig!=='function') return;
+  window[name]=function(){
+    var r=orig.apply(this,arguments);
+    setTimeout(apply,0);
+    setTimeout(apply,140);
+    return r;
+  };
+}
+
+function hook(){
+  wrapFn('startBot');
+  wrapFn('stopBot');
+
+  ['checkboxPineSignals','stopScriptBtn','loadScriptBtn','clearIndicatorBtn','loadIndicatorBtn']
+    .forEach(function(id){
+      var el=document.getElementById(id);
+      if(el) el.addEventListener('change',function(){ setTimeout(apply,50); });
+      if(el && el.tagName==='BUTTON') el.addEventListener('click',function(){ setTimeout(apply,320); });
+    });
+
+  var sel=document.getElementById(SEL);
+  if(sel){
+    sel.addEventListener('change',function(){ setTimeout(apply,0); });
+  }
+
+  setInterval(apply,1000);
+}
+
+function boot(){
+  if(!document.getElementById(BTN)){ setTimeout(boot,400); return; }
+  build();
+  _locked=null;
+  apply();
+  hook();
+}
+
+if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ setTimeout(boot,120); });
+else setTimeout(boot,120);
+
+})();
+</script>
+
+<!-- ═══════════════════════════════════════════════════════════════════════════
+     ПАТЧ v0.63 — ЦЕЛОСТНЫЙ РИСК-САЙЗИНГ + МЕЛОЧИ
+     ═══════════════════════════════════════════════════════════════════════════ -->
+<style>
+.sl-readout{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.sl-readout .rz{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.7rem;
+  padding:5px 12px;border-radius:16px;background:#fff;border:1px solid #bbf7d0;color:#166534}
+.sl-readout .rz b{color:#0f2b3d}
+.sl-readout .rz.warn{border-color:#fde68a;background:#fffbeb;color:#92400e}
+#positionsList .position-item .pz-tp{color:#0369a1}
+</style>
+
+<script>
+(function(){
+'use strict';
+
+function pctOf(cfg){
+  if(!cfg || cfg.value==null || cfg.value==='') return 0;
+  var v = parseFloat(cfg.value);
+  return (isFinite(v) && v>0) ? v : 0;
+}
+
+/* ═════ 1. ОТКРЫТИЕ: ценовые SL/TP + фактический риск ═════ */
+window.openPosition = function(side, price, barIndex, isMulti, riskOverride){
+  isMulti = !!isMulti;
+  if(!currentPrice || currentPrice < 100) return false;
+  if(positions.length >= MAX_POSITIONS){ addLog('Лимит позиций','error'); return false; }
+
+  var riskAmount = (riskOverride != null) ? riskOverride : getBaseRiskAmount();
+  var size = riskAmount / price;
+  if(size < 0.001) size = 0.001;
+
+  var slPct = pctOf(slConfig), tpPct = pctOf(tpConfig);
+  var slPrice = slPct>0 ? (side==='long' ? price*(1-slPct/100) : price*(1+slPct/100)) : null;
+  var tpPrice = tpPct>0 ? (side==='long' ? price*(1+tpPct/100) : price*(1-tpPct/100)) : null;
+  var riskUSD = slPrice!=null ? Math.abs(price-slPrice)*size : null;
+  var rewardUSD = tpPrice!=null ? Math.abs(tpPrice-price)*size : null;
+
+  positions.push({
+    id: Date.now()+Math.random(),
+    tag: String(Math.floor(1000+Math.random()*9000)),
+    side: side, entryPrice: price, size: size, entryBarIndex: barIndex,
+    riskAmount: riskAmount, isMultipled: isMulti,
+    initialStopPrice: slPrice, dynamicStopPrice: slPrice, tpPrice: tpPrice,
+    highestProfitPrice: price,
+    notional: size*price, riskUSD: riskUSD, rewardUSD: rewardUSD
+  });
+
+  var multMark = isMulti ? ' [M:'+multiModeConfig.multiplier+']' : '';
+  var parts = ['ОТКРЫТА '+side.toUpperCase(), size.toFixed(4)+' @ '+price.toFixed(2)];
+  if(slPrice!=null) parts.push('SL: '+slPrice.toFixed(2)+' (−'+riskUSD.toFixed(2)+'$)');
+  if(tpPrice!=null) parts.push('TP: '+tpPrice.toFixed(2)+' (+'+rewardUSD.toFixed(2)+'$)');
+  addLog(parts.join(' | ')+multMark, 'trade');
+
+  sendTgMessage('ОТКРЫТА '+side.toUpperCase()+'\n'+currentInstrument+' | '+selectedTimeframe+
+    '\n🕐 '+formatTimeMsk()+'\nРазмер: '+size.toFixed(4)+'\nЦена: '+price.toFixed(2)+
+    (slPrice!=null?'\nSL: '+slPrice.toFixed(2)+' (−'+riskUSD.toFixed(2)+'$)':'')+
+    (tpPrice!=null?'\nTP: '+tpPrice.toFixed(2)+' (+'+rewardUSD.toFixed(2)+'$)':'')+
+    multMark+'\nБот v'+BOT_VERSION);
+
+  updateUI();
+  renderSizingReadout();
+  return true;
+};
+
+/* ═════ 2. ВЫХОДЫ: все три движка на ценовых уровнях ═════ */
+window.checkTrailingStop = function(){
+  if(!trailingEnabled || !positions.length) return false;
+  var closed = false;
+  positions.slice().forEach(function(p){
+    if(p.dynamicStopPrice == null) return;
+    var hit = p.side==='long' ? currentPrice <= p.dynamicStopPrice
+                              : currentPrice >= p.dynamicStopPrice;
+    if(hit){ closePositionById(p.id, p.dynamicStopPrice, 'Trailing SL'); closed = true; }
+  });
+  return closed;
+};
+
+window.checkStopLoss = function(){
+  if(trailingEnabled || !positions.length) return false;
+  var closed = false;
+  positions.slice().forEach(function(p){
+    if(p.initialStopPrice == null) return;
+    var hit = p.side==='long' ? currentPrice <= p.initialStopPrice
+                              : currentPrice >= p.initialStopPrice;
+    if(hit){ closePositionById(p.id, p.initialStopPrice, 'SL'); closed = true; }
+  });
+  return closed;
+};
+
+window.checkTakeProfit = function(){
+  if(!positions.length) return false;
+  var closed = false;
+  positions.slice().forEach(function(p){
+    if(p.tpPrice == null) return;
+    var hit = p.side==='long' ? currentPrice >= p.tpPrice : currentPrice <= p.tpPrice;
+    if(hit){ closePositionById(p.id, p.tpPrice, 'TP'); closed = true; }
+  });
+  return closed;
+};
+
+/* ═════ 3. МУЛЬТИ-РЕЖИМ: стек считается от фактического риска ═════ */
+window.getTotalOpenSLAmount = function(sideOnly){
+  var arr = sideOnly ? positions.filter(function(p){ return p.side===sideOnly; }) : positions;
+  return arr.reduce(function(s,p){
+    return s + (p.riskUSD != null ? p.riskUSD : p.size*p.entryPrice*0.01);
+  }, 0);
+};
+
+/* ═════ 4. ТРЕЙЛИНГ: чистый ID в логе ═════ */
+window.updateTrailingStops = function(price){
+  if(!positions.length || !trailingEnabled) return;
+  var slPct = pctOf(slConfig);
+  if(slPct <= 0) return;
+  var frac = slPct/100;
+  positions.forEach(function(p){
+    if(p.dynamicStopPrice == null) return;
+    var moved = false, ns = p.dynamicStopPrice;
+    if(p.side==='long' && price > p.highestProfitPrice){
+      p.highestProfitPrice = price; ns = price*(1-frac);
+      if(ns > p.dynamicStopPrice){ p.dynamicStopPrice = ns; moved = true; }
+    } else if(p.side==='short' && price < p.highestProfitPrice){
+      p.highestProfitPrice = price; ns = price*(1+frac);
+      if(ns < p.dynamicStopPrice){ p.dynamicStopPrice = ns; moved = true; }
+    }
+    if(!moved) return;
+    var now = Date.now(), last = _trailingLogCache[p.id] || 0;
+    if(now - last >= _TRAILING_LOG_THROTTLE_MS){
+      _trailingLogCache[p.id] = now;
+      addLog('Трейлинг #'+(p.tag || String(Math.floor(p.id)).slice(-4))+': SL '+ns.toFixed(2),'trailing');
+    }
+  });
+};
+
+/* ═════ 5. ПАНЕЛЬ ПОЗИЦИЙ: SL + TP + риск ═════ */
+window.updatePositionsUI = function(){
+  var panel = $('positionsPanel'), list = $('positionsList');
+  if(!panel || !list) return;
+  if(!positions.length){ panel.style.display='none'; return; }
+  panel.style.display='block';
+  var total = 0;
+  var html = positions.map(function(pos, idx){
+    var pnl = pos.side==='long' ? (currentPrice-pos.entryPrice)*pos.size
+                                : (pos.entryPrice-currentPrice)*pos.size;
+    total += pnl;
+    var sl = pos.dynamicStopPrice!=null ? ' | SL: '+pos.dynamicStopPrice.toFixed(2) : '';
+    var tp = pos.tpPrice!=null ? ' | <span class="pz-tp">TP: '+pos.tpPrice.toFixed(2)+'</span>' : '';
+    var mm = pos.isMultipled ? ' ×'+multiModeConfig.multiplier : '';
+    return '<div class="position-item"><span>#'+(idx+1)+' '+pos.side.toUpperCase()+' '+
+      pos.size.toFixed(4)+' @ '+pos.entryPrice.toFixed(2)+mm+sl+tp+'</span>'+
+      '<span class="'+(pnl>=0?'positive':'negative')+'">'+(pnl>=0?'+':'')+pnl.toFixed(2)+'$</span></div>';
+  }).join('');
+  html += '<div class="position-item" style="font-weight:600;border-top:2px solid #7dd3fc;'+
+    'margin-top:8px;padding-top:8px"><span>Σ P&L:</span><span class="'+
+    (total>=0?'positive':'negative')+'">'+(total>=0?'+':'')+total.toFixed(2)+'$</span></div>';
+  list.innerHTML = html;
+};
+
+/* ═════ 6. READOUT: что реально означают «Риск / SL / TP» ═════ */
+function renderSizingReadout(){
+  var host = document.querySelector('.fix-info');
+  if(!host) return;
+  var box = document.getElementById('sizingReadout');
+  if(!box){
+    box = document.createElement('div');
+    box.id = 'sizingReadout';
+    box.className = 'sl-readout';
+    host.parentNode.insertBefore(box, host.nextSibling);
+  }
+  var price = currentPrice || 0;
+  var notional = getBaseRiskAmount() || 0;
+  var slPct = pctOf(slConfig), tpPct = pctOf(tpConfig);
+  var risk = slPct>0 ? notional*slPct/100 : null;
+  var reward = tpPct>0 ? notional*tpPct/100 : null;
+  var rr = (risk!=null && risk>0 && reward!=null) ? (reward/risk) : null;
+  var chips = [
+    'Номинал/сделку: <b>'+notional.toFixed(2)+'$</b>',
+    'Размер: <b>'+(price>0 ? (notional/price).toFixed(4) : '—')+'</b>',
+    'Риск на SL: <b>'+(risk!=null ? '−'+risk.toFixed(2)+'$' : 'нет SL')+'</b>',
+    'Цель на TP: <b>'+(reward!=null ? '+'+reward.toFixed(2)+'$' : 'нет TP')+'</b>',
+    'R:R <b>'+(rr!=null ? '1:'+rr.toFixed(2) : '—')+'</b>',
+    'SL/TP: <b>ценовые уровни</b>'
+  ];
+  box.innerHTML = chips.map(function(c){ return '<span class="rz">'+c+'</span>'; }).join('') +
+    (slPct<=0 ? '<span class="rz warn">⚠️ SL не задан — выход только по TP / таймеру / вручную</span>' : '');
+}
+window.renderSizingReadout = renderSizingReadout;
+
+/* ═════ 7. chartTf + кэш транспиляции ═════ */
+if(window.ResinBridge && typeof ResinBridge.transpile === 'function'){
+  var _tr = ResinBridge.transpile, _trCache = new Map();
+  var TFMAP = {'1m':'1','3m':'3','5m':'5','15m':'15','30m':'30','1h':'60','2h':'120',
+               '4h':'240','6h':'360','12h':'720','1d':'D','3d':'3D','1w':'W','1M':'M'};
+  ResinBridge.transpile = function(src, opts){
+    var tf = (opts && opts.chartTf) || TFMAP[selectedTimeframe] || '60';
+    var key = tf+'|'+String(src);
+    if(_trCache.has(key)) return _trCache.get(key);
+    var res = _tr.call(this, src, Object.assign({}, opts, { chartTf: tf }));
+    if(res && res.ok){
+      if(_trCache.size >= 8) _trCache.delete(_trCache.keys().next().value);
+      _trCache.set(key, res);
+    }
+    return res;
+  };
+}
+
+/* ═════ 8. Защита от двойного startPolling ═════ */
+if(typeof window.startPolling === 'function'){
+  var _sp = window.startPolling, _spKey = '', _spAt = 0;
+  window.startPolling = function(tf, sym){
+    var key = tf+'|'+sym, now = Date.now();
+    if(key === _spKey && now-_spAt < 1500) return Promise.resolve();
+    _spKey = key; _spAt = now;
+    return _sp.apply(this, arguments);
+  };
+}
+
+/* ═════ 9. Хуки обновления readout ═════ */
+['applySettingsBtn','setDepositBtn'].forEach(function(id){
+  var el = document.getElementById(id);
+  if(el) el.addEventListener('click', function(){ setTimeout(renderSizingReadout, 80); });
+});
+['riskValue','riskUnit','slValue','slUnit','tpValue','tpUnit'].forEach(function(id){
+  var el = document.getElementById(id);
+  if(el) el.addEventListener('change', function(){ setTimeout(renderSizingReadout, 60); });
+});
+(function(){
+  var _ui = window.updateUI;
+  if(typeof _ui === 'function'){
+    window.updateUI = function(){
+      var r = _ui.apply(this, arguments);
+      try{ renderSizingReadout(); }catch(e){}
+      return r;
+    };
+  }
+})();
+
+function boot(){ renderSizingReadout(); addLog('✅ Риск-сайзинг v0.63: SL/TP ценовые, live совпадает с бэктестом','settings'); }
+if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(boot, 900); });
+else setTimeout(boot, 900);
+
+})();
 </script>
 </body>
 </html>

@@ -434,7 +434,10 @@ plot(localMinD, "localMin", color.red, 1, plot.style_linebr)`;
         eqCurve: eqCurve
     };
     window.__lastBacktestC = result;
-    addLog('📊 v11: ' + trades.length + ' сделок (отсеяно: range=' + filterStats.skippedRange + ', session=' + filterStats.skippedSession + ', RR=' + filterStats.skippedRR + ') | WR ' + winrate.toFixed(1) + '% | P&L ' + (netPnl>=0?'+':'') + netPnl.toFixed(2) + '$ | PF ' + (pf===Infinity?'∞':pf.toFixed(2)), 'trade');
+    var _fmtMskC = function(iso){ try { return new Date(iso).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',hour12:false}); } catch(e){ return String(iso); } };
+    var _lastC = trades.length > 0 ? trades[trades.length - 1] : null;
+    var _lastTimeC = _lastC ? ' | посл.: вход ' + _fmtMskC(_lastC.entryTime) + ' → выход ' + _fmtMskC(_lastC.exitTime) : '';
+    addLog('📊 v11: ' + trades.length + ' сделок (отсеяно: range=' + filterStats.skippedRange + ', session=' + filterStats.skippedSession + ', RR=' + filterStats.skippedRR + ') | WR ' + winrate.toFixed(1) + '% | P&L ' + (netPnl>=0?'+':'') + netPnl.toFixed(2) + '$ | PF ' + (pf===Infinity?'∞':pf.toFixed(2)) + _lastTimeC, 'trade');
 
     console.log('💾 → window.__lastBacktestC');
     console.log('   backtestStealthC.showTrade(1) | showTrades(20) | exportJSON()');
@@ -493,6 +496,6 @@ console.log('');
 console.log('   Хелперы: backtestStealthC.showTrade(1) | showTrades(20) | exportJSON()');
 
 // ── Явный вызов для автодетекта в панели запуска ──
-window.__stealthBacktestV11 = function(opts) {
+window.runStealthBacktestV11 = function(opts) {
     return backtestStealthC(opts);
 };
