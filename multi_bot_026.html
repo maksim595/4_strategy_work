@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Мультисигнальный бот v0.26 (UI 0.85-v5) + Stealth | lightweight-charts v5</title>
+    <title>Мультисигнальный бот v0.26 (UI 0.88-v5) + Stealth | lightweight-charts v5</title>
     <!-- ═══════ Полифилл ResizeObserver + devicePixelRatio для file:// на Android ═══════ -->
     <script>
     (function(){
@@ -443,7 +443,7 @@ let lwcMarkersHandle = null;
 let pineVizHandle = null;
 
 const BOT_VERSION='0.26';
-const UI_VERSION='0.85-v5';   // Версия UI (альтернативная версия на LWC v5) — повышать при каждой правке; видна в title и стартовом логе
+const UI_VERSION='0.88-v5';   // Версия UI (альтернативная версия на LWC v5) — повышать при каждой правке; видна в title и стартовом логе
 const MAX_TRADES_COUNT=500,MAX_LOG_ENTRIES=2000,MAX_BARS_COUNT=1000,TRADES_CLEANUP_THRESHOLD=50,MAX_POSITIONS=10;
 let virtualBalance=10000,positions=[],tradesHistory=[],totalTradesCount=0,winTradesCount=0,lossTradesCount=0,netProfitSum=0;
 let riskConfig={value:1,unit:'percent'},tpConfig={value:2,unit:'percent'},slConfig={value:1,unit:'percent'};
@@ -757,11 +757,30 @@ function processStrategyOnNewBar(barIndex,barCloseTime){
         
         // Получаем глобальный Pine-сигнал
         if(_pineGlobalSignal && _pineGlobalSignalTime > 0){
-            signal = _pineGlobalSignal;
-            _pineGlobalSignal = null;  // Сбрасываем после использования
-            if($('signalLabel')){
-                $('signalLabel').className = 'signal-badge ' + (signal.type === 'long' ? 'signal-long' : 'signal-short');
-                $('signalLabel').innerHTML = signal.type === 'long' ? '🟢 LONG' : '🔴 SHORT';
+            // п.39: отложенное исполнение next-open/retest; сигнал живёт до исполнения или истечения
+            var pend39 = _pineGlobalSignal;
+            var ok39 = true;
+            if (pend39.entryMode === 'next-open') {
+                ok39 = !!(chartBars[barIndex] && chartBars[barIndex].time > pend39.signalBarTime);
+                if (ok39) pend39.priceLevel = currentPrice;
+            } else if (pend39.entryMode === 'retest') {
+                ok39 = pend39.type === 'long' ? currentPrice <= pend39.limit : currentPrice >= pend39.limit;
+                if (ok39) pend39.priceLevel = currentPrice;
+            }
+            if (!ok39) {
+                pend39.barsLeft = (pend39.barsLeft || 5) - 1;
+                if (pend39.barsLeft <= 0) { _pineGlobalSignal = null; addLog('⌛ Pine ' + pend39.entryMode + ': лимитка истекла без исполнения', 'pine'); }
+            }
+            if (ok39) {
+                signal = _pineGlobalSignal;
+                _pineGlobalSignal = null;  // Сбрасываем после использования
+                if($('signalLabel')){
+                    $('signalLabel').className = 'signal-badge ' + (signal.type === 'long' ? 'signal-long' : 'signal-short');
+                    $('signalLabel').innerHTML = signal.type === 'long' ? '🟢 LONG' : '🔴 SHORT';
+                }
+            } else if($('signalLabel')){
+                $('signalLabel').className = 'signal-badge signal-wait';
+                $('signalLabel').innerHTML = '⏳ Pine ' + pend39.entryMode;
             }
         } else {
             if($('signalLabel')){
@@ -1381,6 +1400,7 @@ function saveProfile() {
         },
         pine: pineState,
         volumeVisible: !!window.__volumeVisible,
+        dataSource: (function() { var s = document.getElementById('dataSourceSelect'); return s ? s.value : null; })(),   // п.37: источник данных в профиле
         currentScriptName: window.__currentScriptName || null,
         currentScriptCode: window.__currentScriptCode || null,
         folders: {  // ← Пути папок по умолчанию
@@ -1503,6 +1523,16 @@ function loadProfile(file) {
             // ── 4. Объём (правка 20.4: идемпотентный setVolumeVisible) ──
             if (typeof p.volumeVisible !== 'undefined') {
                 try { if (typeof setVolumeVisible === 'function') setVolumeVisible(!!p.volumeVisible); } catch(e) {}
+            }
+
+            // ── 4.1 Источник данных (п.37): глобальная dataSource + селект + видимость ключа; без клика OK (инструмент грузит §3) ──
+            if (p.dataSource) {
+                dataSource = p.dataSource;
+                var dsSel = $('dataSourceSelect');
+                if (dsSel) dsSel.value = p.dataSource;
+                var keyField37 = $('dsApiKey');
+                if (keyField37) keyField37.style.display = (dataSource === 'finnhub' || dataSource === 'twelve') ? '' : 'none';
+                addLog('📡 Источник данных восстановлен: ' + dataSource, 'info');
             }
 
             // ── 5. Высота графика ──
@@ -1643,6 +1673,7 @@ function loadProfile(file) {
                 window.__pineCurrentPath   = p.pine.path;
                 window.__pineCurrentSource = p.pine.source;
                 window.__pineCurrentInputs = p.pine.inputs || {};
+                try { localStorage.setItem('last_pine_inputs', JSON.stringify({ path: p.pine.path, inputs: window.__pineCurrentInputs })); } catch(e) {}   // п.38
 
                 try { localStorage.setItem('last_pine_path', p.pine.path); } catch(e) {}
                 var sel = document.getElementById('indicatorSelect');
@@ -4079,6 +4110,15 @@ async function pickIndicatorsDirectory() {
 
 async function loadPineFromPath(path, inputs) {
     path = _normalizePinePath(path);
+    // п.38: параметры привязаны к пути индикатора; при смене пути — сброс и восстановление сохранённых для этого пути
+    if (path !== window.__pineCurrentPath) {
+        window.__pineCurrentInputs = {};
+        try {
+            var saved38 = JSON.parse(localStorage.getItem('last_pine_inputs') || 'null');
+            if (saved38 && saved38.path === path && saved38.inputs) window.__pineCurrentInputs = saved38.inputs;
+        } catch(e) {}
+        if (inputs === undefined) inputs = window.__pineCurrentInputs;
+    }
     try {
         var src;
 
@@ -4140,7 +4180,14 @@ function parsePineInputs(source) {
         var defval = parts[0] || '0';
         defval = defval.replace(/^['"]|['"]$/g, '');
         var title = parts[1] ? parts[1].replace(/^['"]|['"]$/g, '') : varName;
-        inputs.push({ varName: varName, type: type, defval: defval, title: title });
+        // п.37: options/step/minval/maxval — для select-рендеринга, шага поля и валидации
+        var opts = null;
+        var mo = /options\s*=\s*\[([^\]]*)\]/.exec(argsStr);
+        if (mo) opts = mo[1].split(',').map(function(s) { return s.trim().replace(/^['"]|['"]$/g, ''); }).filter(function(s) { return s.length > 0; });
+        var mstep = /step\s*=\s*([0-9.]+)/.exec(argsStr);
+        var mmin = /minval\s*=\s*([0-9.]+)/.exec(argsStr);
+        var mmax = /maxval\s*=\s*([0-9.]+)/.exec(argsStr);
+        inputs.push({ varName: varName, type: type, defval: defval, title: title, options: opts, step: mstep ? mstep[1] : null, minval: mmin ? mmin[1] : null, maxval: mmax ? mmax[1] : null });
     });
     return inputs;
 }
@@ -4153,7 +4200,10 @@ function _pineInputsByTitle(source, inputs) {
     Object.keys(inputs).forEach(function(varName) {
         var def = null;
         for (var i = 0; i < defs.length; i++) { if (defs[i].varName === varName) { def = defs[i]; break; } }
-        byTitle[(def && def.title) ? def.title : varName] = inputs[varName];
+        var val = inputs[varName];
+        // п.37: строковое значение вне options (опечатка/старый профиль) → дефолт скрипта, а не молчаливая fallback-ветка
+        if (def && def.type === 'string' && def.options && def.options.length && def.options.indexOf(String(val)) < 0) return;
+        byTitle[(def && def.title) ? def.title : varName] = val;
     });
     return byTitle;
 }
@@ -4167,6 +4217,8 @@ function _pineSourceWithInputs(source, inputs) {
     defs.forEach(function(d) {
         // панель передаёт значения по varName, консольные тесты — по title: принимаем оба
         var val = inputs[d.title] !== undefined ? inputs[d.title] : inputs[d.varName];
+        // п.37: мусор вне options не подставляем в исходник (иначе транспиляция с невалидным дефолтом)
+        if (d.type === 'string' && d.options && d.options.length && val !== undefined && d.options.indexOf(String(val)) < 0) val = undefined;
         if (d.type === 'string' && val !== undefined && String(val) !== String(d.defval)) {
             var old = 'input.string("' + d.defval + '", "' + d.title + '"';
             var nw = 'input.string("' + String(val).replace(/"/g, '') + '", "' + d.title + '"';
@@ -4219,6 +4271,21 @@ function _straightenChannels(viz, barsObj) {
     return viz;
 }
 
+// п.38: зеркало пресетов v11 (значения = алиасы *E в Canals HTF v11 (presets).pine).
+// При активном пресете его поля показывают значения пресета и неактивны; ручные значения
+// хранятся отдельно и возвращаются при переключении в «🎛️ Свой».
+var PINE_PRESETS = {
+    '🛡️ Консервативный': { trendSrc: 'both', trigMode: 'pivot', stopMode: 'percent', stopPct: 0.3, slFrac: 0.25, zoneFrac: 0.15, minRR: 4, cooldown: 10, minTests: 3, emaEntry: false, sigBreakout: false },
+    '⚖️ Балансированный': { trendSrc: 'base', trigMode: 'bounce', stopMode: 'percent', stopPct: 0.3, slFrac: 0.25, zoneFrac: 0.25, minRR: 3, cooldown: 5, minTests: 2, emaEntry: true, sigBreakout: false },
+    '⚡ Агрессивный': { trendSrc: 'base', trigMode: 'cross', stopMode: 'percent', stopPct: 0.5, slFrac: 0.25, zoneFrac: 0.45, minRR: 1.5, cooldown: 2, minTests: 1, emaEntry: true, sigBreakout: true },
+    '🌊 Волатильный': { trendSrc: 'base', trigMode: 'bounce', stopMode: 'channel', stopPct: 0.3, slFrac: 0.35, zoneFrac: 0.35, minRR: 2, cooldown: 8, minTests: 2, emaEntry: true, sigBreakout: false }
+};
+function _pinePresetActive() {
+    if (!window.__pineCurrentSource || window.__pineCurrentSource.indexOf('"Preset"') < 0) return null;
+    var p = window.__pineCurrentInputs && window.__pineCurrentInputs.preset;
+    return (p && PINE_PRESETS[p]) ? p : null;
+}
+
 function renderPineInputs(source) {
     var panel = document.getElementById('pineInputsPanel');
     if (!panel) return;
@@ -4232,21 +4299,35 @@ function renderPineInputs(source) {
     var html = '<div style="font-size:0.8rem;font-weight:700;color:#166534;margin-bottom:8px">⚙️ Параметры индикатора</div>';
     // ── Пункт 18: bool "Show <X>" рендерится чекбоксом БЕЗ надписи в строке параметра <X> ──
     var rows = [];
+    var preset38 = _pinePresetActive();
+    var presetVals = preset38 ? PINE_PRESETS[preset38] : null;
     inputs.forEach(function(inp) {
         if (inp.title.indexOf('__') === 0) return;   // пункт 23: служебные параметры не показываем
         // ── B5: использовать сохранённые inputs из window.__pineCurrentInputs, а не дефолт ──
         var savedVal = window.__pineCurrentInputs && window.__pineCurrentInputs[inp.varName];
         var useVal = (savedVal !== undefined) ? savedVal : inp.defval;
+        // п.38: поле активного пресета показывает значение пресета и блокируется от правок
+        var locked38 = !!(presetVals && Object.prototype.hasOwnProperty.call(presetVals, inp.varName));
+        if (locked38) useVal = presetVals[inp.varName];
+        var dis38 = locked38 ? ' disabled title="Управляется пресетом"' : '';
 
         var ctrl = '';
         if (inp.type === 'bool') {
             var checked = String(useVal) === 'true' || useVal === true ? ' checked' : '';
-            ctrl = '<input type="checkbox" data-pine-input="' + inp.varName + '" data-pine-type="bool"' + checked + ' style="width:20px;height:20px">';
+            ctrl = '<input type="checkbox" data-pine-input="' + inp.varName + '" data-pine-type="bool"' + checked + dis38 + ' style="width:20px;height:20px">';
         } else if (inp.type === 'string') {
-            ctrl = '<input type="text" data-pine-input="' + inp.varName + '" data-pine-type="string" value="' + useVal + '">';
+            if (inp.options && inp.options.length) {
+                // п.37: select вместо свободного текста; сохранённое значение вне options → дефолт
+                if (inp.options.indexOf(String(useVal)) < 0) useVal = inp.defval;
+                ctrl = '<select data-pine-input="' + inp.varName + '" data-pine-type="string"' + dis38 + ' style="width:auto;max-width:180px">' + inp.options.map(function(o) {
+                    return '<option value="' + o.replace(/"/g, '&quot;') + '"' + (o === String(useVal) ? ' selected' : '') + '>' + o + '</option>';
+                }).join('') + '</select>';
+            } else {
+                ctrl = '<input type="text" data-pine-input="' + inp.varName + '" data-pine-type="string" value="' + useVal + '"' + dis38 + '>';
+            }
         } else {
-            var step = String(useVal).indexOf('.') >= 0 ? '0.1' : '1';
-            ctrl = '<input type="number" data-pine-input="' + inp.varName + '" data-pine-type="' + inp.type + '" value="' + useVal + '" step="' + step + '">';
+            var step = inp.step ? inp.step : (String(useVal).indexOf('.') >= 0 ? '0.1' : '1');
+            ctrl = '<input type="number" data-pine-input="' + inp.varName + '" data-pine-type="' + inp.type + '" value="' + useVal + '" step="' + step + '"' + dis38 + '>';
         }
 
         if (inp.type === 'bool' && inp.title.indexOf('Show ') === 0) {
@@ -4271,12 +4352,21 @@ function renderPineInputs(source) {
     document.getElementById('applyPineInputsBtn')?.addEventListener('click', function() {
         applyPineInputs();
     });
+    var manual38 = window.__pineCurrentInputs || {};
     window.__pineCurrentInputs = {};
     inputs.forEach(function(inp) {
         var el = panel.querySelector('[data-pine-input="' + inp.varName + '"]');
         if (!el) return;
         var val = inp.type === 'bool' ? (el.checked ? true : false) : (inp.type === 'string' ? el.value : parseFloat(el.value));
+        // п.38: поля активного пресета показывают его значения, но в inputs сохраняются ручные
+        if (presetVals && Object.prototype.hasOwnProperty.call(presetVals, inp.varName)) val = (manual38[inp.varName] !== undefined) ? manual38[inp.varName] : inp.defval;
         window.__pineCurrentInputs[inp.varName] = val;
+    });
+    // п.38: смена пресета = немедленное применение + перерисовка панели
+    var presetEl38 = panel.querySelector('[data-pine-input="preset"]');
+    if (presetEl38) presetEl38.addEventListener('change', function() {
+        window.__pineCurrentInputs.preset = presetEl38.value;
+        applyPineInputs();
     });
 }
 
@@ -4293,10 +4383,26 @@ async function applyPineInputs() {
             else newInputs[name] = parseFloat(el.value);
         });
     }
+    // п.37: защита от мусора в строковых параметрах (консоль/старый профиль) — вне options → дефолт
+    var defs37 = parsePineInputs(window.__pineCurrentSource);
+    defs37.forEach(function(d) {
+        if (d.type === 'string' && d.options && d.options.length && newInputs[d.varName] !== undefined && d.options.indexOf(String(newInputs[d.varName])) < 0) newInputs[d.varName] = d.defval;
+    });
+    // п.38: при активном пресете его поля не перезаписывают ручные значения (вернутся в «Свой»)
+    var preset38 = (newInputs.preset && PINE_PRESETS[newInputs.preset]) ? newInputs.preset : null;
+    if (preset38) {
+        var prev38 = window.__pineCurrentInputs || {};
+        Object.keys(PINE_PRESETS[preset38]).forEach(function(k) {
+            if (prev38[k] !== undefined) newInputs[k] = prev38[k];
+        });
+    }
+    // п.38: «Свой» пресет переживает перезагрузку страницы без профиля
+    try { localStorage.setItem('last_pine_inputs', JSON.stringify({ path: window.__pineCurrentPath, inputs: newInputs })); } catch(e) {}
     window.__pineCurrentInputs = newInputs;
     window.__pineLogEnabled = true;  // Явная загрузка → лог
     await loadPineScript(window.__pineCurrentSource, newInputs);
     addLog('⚙️ Параметры применены: ' + JSON.stringify(newInputs), 'pine');
+    renderPineInputs(window.__pineCurrentSource);   // п.38: панель отражает активный пресет
 }
 
 // Бэктест: Pine signals → виртуальные сделки (использует настройки стратегии)
@@ -4353,6 +4459,38 @@ async function runPineBacktest(inputs) {
             addLog('🔄 Инверсия: BUY↔SELL', 'pine');
         }
 
+        // ── п.39: тайминг входа close / next-open / retest (лимитки из плотов SigBuyLimit/SigSellLimit) ──
+        var em39 = (inputs && inputs.entryMode) || (window.__pineCurrentInputs && window.__pineCurrentInputs.entryMode) || 'close';
+        var rv39 = parseInt((inputs && inputs.retestValid) || (window.__pineCurrentInputs && window.__pineCurrentInputs.retestValid) || 5, 10) || 5;
+        var buyLimitPlot39 = (runResult.plots || []).find(function(p) { return p.title === 'SigBuyLimit'; });
+        var sellLimitPlot39 = (runResult.plots || []).find(function(p) { return p.title === 'SigSellLimit'; });
+        var entries39 = {};
+        function push39(i, side, price) { if (i >= 0 && i < chartBars.length) { (entries39[i] = entries39[i] || []).push({ side: side, price: price }); } }
+        longSet.forEach(function(i) {
+            if (em39 === 'next-open') { push39(i + 1, 'long', chartBars[i + 1] ? chartBars[i + 1].open : chartBars[i].close); return; }
+            if (em39 === 'retest') {
+                var lim = buyLimitPlot39 && buyLimitPlot39.values ? buyLimitPlot39.values[i] : null;
+                if (lim == null || isNaN(lim)) { push39(i, 'long', chartBars[i].close); return; }
+                for (var j = i + 1; j <= Math.min(i + rv39, chartBars.length - 1); j++) {
+                    if (chartBars[j].low <= lim) { push39(j, 'long', Math.min(chartBars[j].open, lim)); break; }
+                }
+                return;
+            }
+            push39(i, 'long', chartBars[i].close);
+        });
+        shortSet.forEach(function(i) {
+            if (em39 === 'next-open') { push39(i + 1, 'short', chartBars[i + 1] ? chartBars[i + 1].open : chartBars[i].close); return; }
+            if (em39 === 'retest') {
+                var lim = sellLimitPlot39 && sellLimitPlot39.values ? sellLimitPlot39.values[i] : null;
+                if (lim == null || isNaN(lim)) { push39(i, 'short', chartBars[i].close); return; }
+                for (var j = i + 1; j <= Math.min(i + rv39, chartBars.length - 1); j++) {
+                    if (chartBars[j].high >= lim) { push39(j, 'short', Math.max(chartBars[j].open, lim)); break; }
+                }
+                return;
+            }
+            push39(i, 'short', chartBars[i].close);
+        });
+
         if (longSet.size + shortSet.size === 0) {
             addLog('⚠️ Pine не сгенерировал BUY/SELL сигналов', 'pine');
             if (statusEl) statusEl.textContent = '⚠️ Нет сигналов';
@@ -4390,7 +4528,7 @@ async function runPineBacktest(inputs) {
 
         // ── Лог мульти-режима ──
         var modeLog = multiMode === 'off' ? '1 позиция' : (multiMode === 'add' ? 'до ' + maxOpen + ' (add)' : 'до ' + maxOpen + ' (exclude)');
-        addLog('🚀 Pine-бэктест start | risk=' + riskUSD.toFixed(2) + '$ | SL=' + (slPct*100).toFixed(2) + '% | TP=' + (tpPct>0?(tpPct*100).toFixed(2)+'%':'—') + ' | timer=' + (holdBarsMax||'—') + ' | maxOpen=' + maxOpen + ' (' + modeLog + ') | ×' + sizeMultiplier + (invertSignal?' | INV':'') + (strategyFlags.resetLossSeries?' | resetLoss':'') + ' | L=' + fractalPeriod + ' | BS=' + userBackstep, 'pine');
+        addLog('🚀 Pine-бэктест start | risk=' + riskUSD.toFixed(2) + '$ | SL=' + (slPct*100).toFixed(2) + '% | TP=' + (tpPct>0?(tpPct*100).toFixed(2)+'%':'—') + ' | timer=' + (holdBarsMax||'—') + ' | maxOpen=' + maxOpen + ' (' + modeLog + ') | ×' + sizeMultiplier + (invertSignal?' | INV':'') + (strategyFlags.resetLossSeries?' | resetLoss':'') + ' | entry=' + em39 + ' | L=' + fractalPeriod + ' | BS=' + userBackstep, 'pine');
 
         for (var i = 0; i < chartBars.length; i++) {
             var bar = chartBars[i];
@@ -4446,9 +4584,10 @@ async function runPineBacktest(inputs) {
             }
 
             if (openPositions.length < maxOpen) {
-                var sideHere = longSet.has(i) ? 'long' : (shortSet.has(i) ? 'short' : null);
+                var ev39 = entries39[i];
+                var sideHere = ev39 && ev39.length ? ev39[0].side : null;
                 if (sideHere !== null) {
-                    var entryPrice = bar.close;
+                    var entryPrice = ev39[0].price;
                     var size = (riskUSD * sizeMultiplier) / entryPrice;
                     var sl = sideHere === 'long' ? entryPrice * (1 - slPct) : entryPrice * (1 + slPct);
                     var tp = tpPct > 0
@@ -4459,7 +4598,7 @@ async function runPineBacktest(inputs) {
                         sl: sl, tp: tp, highest: entryPrice, entryBar: i
                     });
                 }
-            } else if (longSet.has(i) || shortSet.has(i)) {
+            } else if (entries39[i]) {
                 skippedSignals++;
             }
         }
@@ -4560,11 +4699,23 @@ function processPineSignalsOnNewBar(barIndex) {
     var type = longSignal ? 'long' : 'short';
     var entryPrice = chartBars[barIndex - signalBarOffset].close;
 
+    // п.39: тайминг входа в live — close сразу, next-open на следующем баре, retest по лимитке
+    var em39 = (window.__pineCurrentInputs && window.__pineCurrentInputs.entryMode) || 'close';
+    var lim39 = null;
+    if (em39 === 'retest') {
+        var lp39 = (runResult.plots || []).find(function(p) { return p.title === (type === 'long' ? 'SigBuyLimit' : 'SigSellLimit'); });
+        lim39 = lp39 && lp39.values ? lp39.values[localIdx - signalBarOffset] : null;
+        if (lim39 == null || isNaN(lim39)) em39 = 'close';
+    }
     _pineGlobalSignal = {
         type: type,
         priceLevel: entryPrice,
         barIndex: barIndex - signalBarOffset,
-        isPine: true
+        isPine: true,
+        entryMode: em39,
+        limit: lim39,
+        barsLeft: parseInt((window.__pineCurrentInputs && window.__pineCurrentInputs.retestValid) || 5, 10) || 5,
+        signalBarTime: sigTime
     };
     _pineGlobalSignalTime = Date.now();
 

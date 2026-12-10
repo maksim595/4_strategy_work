@@ -1,0 +1,19 @@
+{
+  "files": [
+    "sma3.pine",
+    "ema_cross.pine",
+    "bollinger.pine",
+    "rsi_ma.pine",
+    "macd.pine",
+    "fractals_v0.012.pine",
+    "Canals Strategy.pine",
+    "Canals Pivot v2.pine",
+    "Canals Nested v3.pine",
+    "Canals HTF v4.pine",
+    "Canals HTF v5 (last pivots).pine",
+    "Canals HTF v6 (significant lows).pine",
+    "Canals HTF v7 (valid trend).pine",
+    "Canals HTF v8 (structure width).pine",
+    "Canals HTF v9 (index space).pine"
+  ]
+}

@@ -1,0 +1,1023 @@
+//@version=5
+indicator("Canals HTF v12 (execution)", overlay=true)
+
+// ═══════ v12: ТАЙМИНГ ВХОДА И СВЕЖЕСТЬ РЕЖИМА (пункт 39) ═══════
+// Нюанс v11 (замеры 2026-12-10): вход по close подтверждающей свечи = покупка микро-хая
+// отбоя (следующий бар статистически против входа), а запаздывающий наклон Base на
+// истощении тренда даёт контр-сигналы; инверсия бота собирала именно эти развороты.
+// v12 лечит таймингом и свежестью, не запретом инверсии:
+//   Entry Price = close / next-open / retest — исполнение решает бот (бэктест и live);
+//     для retest скрипт отдаёт плоты SigBuyLimit/SigSellLimit = граница зоны ± допуск.
+//   Regime Max Age Bars — пауза режима, если последний Base-пивот старше N баров (0 = выкл).
+//   Signal Direction = follow / fade — явный разворот сигналов внутри скрипта.
+// Геометрия, пресеты и сигнальная логика наследуют v11 без изменений.
+
+// ═══════ v11: ВСТРОЕННЫЕ ПРЕСЕТЫ КФТС ═══════
+// Отличие от v10: input Preset (🛡️ Консервативный / ⚖️ Балансированный / ⚡ Агрессивный /
+// 🌊 Волатильный / 🎛️ Свой). Пресет переопределяет 11 параметров внутренними алиасами (*E);
+// значения пресетов = таблица ИНСТРУКЦИЯ_v10_КФТС.md. «Свой» = ручные значения (поведение v10).
+// varName/titles остальных input'ов НЕ изменены → JSON-профили v10 и v11 совместимы.
+// Сигнальная логика и геометрия полностью наследуют v10 (КФТС «Тренд → Зона → Триггер»).
+
+// ═══════ v10: СИГНАЛЫ ПО КФТС («Тренд → Зона → Триггер») ═══════
+// Геометрия каналов полностью наследует v9 (index space): индексные прямые,
+// ширина по пивотным максимумам, валидная поддержка, календарные границы W/M,
+// служебные __*-plot'ы для выпрямления HTML-ботом. v9 сохранён без изменений.
+// Сигнальная логика v9 (ИЛИ всех касаний) сохранена как режим legacy для A/B.
+// Новая логика (реконструкция КФТС, часть правил автором не раскрыта):
+//   Ступень 1 — режим нулевого (Base) канала: наклон поддержки + волновой фильтр
+//     (формальный прокси Эллиотта: higher low / lower high, коррекция не глубже
+//     начала предыдущей волны; слом волны → точка отбрасывается, ждём пересборки).
+//   Ступень 2 — зона основного (Mid) канала: нижняя/верхняя доля ширины (Zone Fraction),
+//     защёлка эпизода касания (один сигнал на отбой), либо отбой от EMA233 внутри
+//     канала (динамическая опора), либо сильный фрактальный уровень (отказы >= Min Level Tests).
+//   Ступень 3 — триггер: подтверждающая свеча (bounce) / возврат пересечением (cross) /
+//     подтверждённый Cur-фрактал (pivot).
+//   Риск: стоп процентом цены (умолч. 0.3% — интрадей-цифры КФТС 0.3-0.5%) / за фракталом рабочего
+//     канала / за границей на долю ширины; рабочий канал = Base (нулевой, широкий — как на
+//     скринах автора), опционально Mid (Signal Channel); если Mid скрыт иерархией — fallback Base;
+//     цели TP1 = середина канала, TP2 = противоположная граница; фильтр Min Risk/Reward (3R).
+//   Нерегулярный канал: пробой границы Base = пауза до пересборки; опционально пробои Mid
+//     с целью «ширина, отложенная от пробоя» (Breakout Signals).
+// ВАЖНО: вложенные циклы for в Resin ломают счётчик внешнего — проверки развёрнуты.
+
+// ═══════ ТРЕНДОВЫЕ КАНАЛЫ С ИЕРАРХИЕЙ ТФ (Pine-only) ═══════
+// Отличие от v8 (structure width): линия канала считается в ПРОСТРАНСТВЕ БАРОВ
+// (индексов), а не миллисекунд (пункт 32): график расставляет бары равномерно
+// поштучно, поэтому на рынках с торговыми сессиями (акции: ночь/выходные) время-прямая
+// выглядит ступеньками; индекс-прямая ровная и на ETH, и на AAPL — как рисованные
+// каналы TradingView (они тоже в экранных/индексных координатах).
+// Ширина канала — по пивотным максимумам отрезка якорей (как v8, пункт 27).
+// Отличие от v7 (valid trend): Ширина канала считается ПО СТРУКТУРЕ (пункт 27):
+// при установке якорей ширина = max превышения ПИВОТНЫХ максимумов над нижней
+// линией внутри отрезка якорей; фиксирована между сменами якорей и не вырождается
+// на минорных ТФ (в v7 ширина копилась с последней смены якорей и часто сбрасывалась).
+// Нижняя линия = «крутейшая валидная поддержка» (как v7): прямая через два пивота,
+// ниже которой нет промежуточных пивотов, с максимальным наклоном.
+// Пробой цены ниже линии поддержки сбрасывает якоря (сценарий сломан → пересборка).
+// Cur = «два последних пивота»; ширина Cur — тоже по пивотным максимумам отрезка.
+// Границы W/M календарные (ISO-неделя / календарный месяц — как в агрегации Resin),
+// якорное время = реальный первый бар периода; канал младше ТФ графика скрыт.
+// Выпрямление в одну прямую через весь график делает HTML-бот (пункт 23).
+// ВАЖНО: вложенные циклы for в Resin ломают счётчик внешнего — проверки развёрнуты.
+
+// ── Параметры (titles совместимы с панелью и чекбоксами v4-v7) ──
+curTF    = input.string("0", "Cur TF", options=["0", "15", "30", "60", "120", "240", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M"])
+midTF    = input.string("4h", "Mid TF", options=["15", "30", "60", "120", "240", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M"])
+baseTF   = input.string("1D", "Base TF", options=["60", "120", "240", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M"])
+curL     = input.int(10, "Cur Pivot L", minval=2, maxval=50)
+emaLen   = input.int(233, "EMA Period", minval=5, maxval=500)
+tolPct   = input.float(0.05, "Touch Tolerance %", minval=0.01, maxval=1.0, step=0.01)
+showCur  = input.bool(true, "Show Cur TF")
+showMid  = input.bool(true, "Show Mid TF")
+showBase = input.bool(true, "Show Base TF")
+showEMA  = input.bool(true, "Show EMA Period")
+showSR   = input.bool(true, "Show S/R Levels")
+manual1  = input.float(0.0, "Manual Level 1", step=1)
+manual2  = input.float(0.0, "Manual Level 2", step=1)
+exposeAnchors = input.bool(false, "__Anchors")
+sigMode    = input.string("trend", "Signal Logic", options=["trend", "legacy"])
+sigChannel = input.string("base", "Signal Channel", options=["base", "mid"])
+trendSrc   = input.string("base", "Trend Filter", options=["base", "ema", "both", "off"])
+zoneFrac   = input.float(0.25, "Zone Fraction", minval=0.05, maxval=0.9, step=0.05)
+trigMode   = input.string("bounce", "Entry Trigger", options=["bounce", "cross", "pivot"])
+cooldown   = input.int(5, "Signal Cooldown Bars", minval=0, maxval=100)
+minRR      = input.float(3.0, "Min Risk/Reward", minval=0, maxval=20, step=0.5)
+slFrac     = input.float(0.25, "SL Beyond Width", minval=0.05, maxval=1.0, step=0.05)
+stopMode   = input.string("percent", "Stop Mode", options=["fractal", "channel", "percent"])
+stopPct    = input.float(0.3, "Stop Percent", minval=0.1, maxval=2.0, step=0.1)
+showRisk   = input.bool(true, "Show Signal SL/TP")
+sigLevels  = input.bool(false, "Level Signals")
+waveFilter = input.bool(true, "Wave Filter")
+emaEntry   = input.bool(true, "EMA Entry")
+levelEntry = input.bool(true, "Level Entry")
+minTests   = input.int(2, "Min Level Tests", minval=1, maxval=10)
+sigBreakout = input.bool(false, "Breakout Signals")
+preset     = input.string("⚖️ Балансированный", "Preset", options=["🛡️ Консервативный", "⚖️ Балансированный", "⚡ Агрессивный", "🌊 Волатильный", "🎛️ Свой"])
+entryMode  = input.string("close", "Entry Price", options=["close", "next-open", "retest"])
+retestValid = input.int(5, "Retest Valid Bars", minval=1, maxval=50)
+regimeMaxAge = input.int(0, "Regime Max Age Bars", minval=0, maxval=500)
+sigDirection = input.string("follow", "Signal Direction", options=["follow", "fade"])
+
+// ── Конвертация привычного ТФ в минуты ──
+f_min(s) =>
+    whole = str.tonumber(s)
+    n = str.length(s)
+    suf = str.substring(s, n - 1, n)
+    num = str.tonumber(str.substring(s, 0, n - 1))
+    num2 = na(num) ? 1 : num
+    mult = suf == "m" ? 1 : (suf == "h" or suf == "H") ? 60 : (suf == "d" or suf == "D") ? 1440 : (suf == "w" or suf == "W") ? 10080 : suf == "M" ? 43200 : na
+    na(whole) ? (na(mult) ? na : num2 * mult) : whole
+
+curMin  = (curTF == "0" or curTF == "chart") ? 0 : f_min(curTF)
+midMin  = f_min(midTF)
+baseMin = f_min(baseTF)
+
+// ── Защита иерархии ТФ (пункт 24): канал младше ТФ графика вырождается ──
+barSpan = na(time[1]) ? na : (time - time[1]) / 60000
+var float minSpan = na
+if not na(barSpan)
+    minSpan := na(minSpan) ? barSpan : math.min(minSpan, barSpan)
+hideMid    = not na(midMin) and not na(minSpan) and midMin < 0.9 * minSpan
+hideBase   = not na(baseMin) and not na(minSpan) and baseMin < 0.9 * minSpan
+hideCurHtf = curMin > 0 and not na(minSpan) and curMin < 0.9 * minSpan
+
+// Прямая в пространстве времени (мс): через (p1,t1) и (p2,t2), значение в момент tt
+f_line(p1, t1, p2, t2, tt) =>
+    p2 + (p2 - p1) / (t2 - t1) * (tt - t2)
+
+// Прямая в пространстве ИНДЕКСОВ баров (пункт 32)
+f_lineI(p1, i1, p2, i2, ii) =>
+    p2 + (p2 - p1) / (i2 - i1) * (ii - i2)
+
+// Валидность кандидата: ни один пивот цепочки между tJ и tN не ниже прямой
+f_valid(p0, t0, p1, t1, p2, t2, p3, t3, p4, t4, p5, t5, pJ, tJ, slope, tN) =>
+    ok = true
+    if not na(p0) and t0 > tJ and t0 < tN and p0 < pJ + slope * (t0 - tJ)
+        ok := false
+    if not na(p1) and t1 > tJ and t1 < tN and p1 < pJ + slope * (t1 - tJ)
+        ok := false
+    if not na(p2) and t2 > tJ and t2 < tN and p2 < pJ + slope * (t2 - tJ)
+        ok := false
+    if not na(p3) and t3 > tJ and t3 < tN and p3 < pJ + slope * (t3 - tJ)
+        ok := false
+    if not na(p4) and t4 > tJ and t4 < tN and p4 < pJ + slope * (t4 - tJ)
+        ok := false
+    if not na(p5) and t5 > tJ and t5 < tN and p5 < pJ + slope * (t5 - tJ)
+        ok := false
+    ok
+
+// Ширина по структуре (пункт 27): max превышения пивотных максимумов над прямой
+// внутри отрезка якорей [tJ, tN]; развёрнуто по постоянным слотам
+f_width(pJ, tJ, slope, h0, t0, h1, t1, h2, t2, h3, t3, h4, t4, h5, t5, tN) =>
+    w = 0.0
+    if not na(h0) and t0 >= tJ and t0 <= tN
+        d0 = h0 - (pJ + slope * (t0 - tJ))
+        if d0 > w
+            w := d0
+    if not na(h1) and t1 >= tJ and t1 <= tN
+        d1 = h1 - (pJ + slope * (t1 - tJ))
+        if d1 > w
+            w := d1
+    if not na(h2) and t2 >= tJ and t2 <= tN
+        d2 = h2 - (pJ + slope * (t2 - tJ))
+        if d2 > w
+            w := d2
+    if not na(h3) and t3 >= tJ and t3 <= tN
+        d3 = h3 - (pJ + slope * (t3 - tJ))
+        if d3 > w
+            w := d3
+    if not na(h4) and t4 >= tJ and t4 <= tN
+        d4 = h4 - (pJ + slope * (t4 - tJ))
+        if d4 > w
+            w := d4
+    if not na(h5) and t5 >= tJ and t5 <= tN
+        d5 = h5 - (pJ + slope * (t5 - tJ))
+        if d5 > w
+            w := d5
+    w
+
+// ═══════ СРЕДНИЙ КАНАЛ (лаймовый, HTF) ═══════
+mHtfH = request.security(syminfo.tickerid, midTF, high)
+mHtfL = request.security(syminfo.tickerid, midTF, low)
+newMid = not na(midMin) and ((midTF == "1W" or midTF == "W") ? weekofyear(time) != weekofyear(time[1]) : (midTF == "1M" or midTF == "M") ? (year(time) * 100 + month(time)) != (year(time[1]) * 100 + month(time[1])) : math.floor(time / (midMin * 60000)) != math.floor(time[1] / (midMin * 60000)))
+
+var float ml0 = na
+var float ml1 = na
+var float ml2 = na
+var float ml3 = na
+var float ml4 = na
+var float mh0 = na
+var float mh1 = na
+var float mh2 = na
+var float mh3 = na
+var float mh4 = na
+var float mt0 = na
+var float mt1 = na
+var float mt2 = na
+var float mt3 = na
+var float mt4 = na
+var float mLastB = na
+if na(mLastB)
+    mLastB := time
+if newMid
+    ml4 := ml3
+    ml3 := ml2
+    ml2 := ml1
+    ml1 := ml0
+    ml0 := mHtfL[1]
+    mh4 := mh3
+    mh3 := mh2
+    mh2 := mh1
+    mh1 := mh0
+    mh0 := mHtfH[1]
+    mt4 := mt3
+    mt3 := mt2
+    mt2 := mt1
+    mt1 := mt0
+    mt0 := mLastB
+    mLastB := time
+
+mPivot = newMid and not na(ml4) and ml2 < ml0 and ml2 < ml1 and ml2 < ml3 and ml2 < ml4
+var float mcp0 = na
+var float mcp1 = na
+var float mcp2 = na
+var float mcp3 = na
+var float mcp4 = na
+var float mcp5 = na
+var float mhp0 = na
+var float mhp1 = na
+var float mhp2 = na
+var float mhp3 = na
+var float mhp4 = na
+var float mhp5 = na
+var float mct0 = na
+var float mct1 = na
+var float mct2 = na
+var float mct3 = na
+var float mct4 = na
+var float mct5 = na
+var float mci0 = na
+var float mci1 = na
+var float mci2 = na
+var float mci3 = na
+var float mci4 = na
+var float mci5 = na
+var float mBestSlope = na
+var float ma1p = na
+var float ma1t = na
+var float ma2p = na
+var float ma2t = na
+var float ma1i = na
+var float ma2i = na
+var float mWidth = na
+mSpanMs = 4 * midMin * 60000
+if not na(ma2t) and low < f_lineI(ma1p, ma1i, ma2p, ma2i, bar_index)
+    ma1p := na
+    ma1t := na
+    ma2p := na
+    ma2t := na
+    ma1i := na
+    ma2i := na
+    mBestSlope := na
+    mWidth := na
+if mPivot
+    mcp5 := mcp4
+    mcp4 := mcp3
+    mcp3 := mcp2
+    mcp2 := mcp1
+    mcp1 := mcp0
+    mcp0 := ml2
+    mhp5 := mhp4
+    mhp4 := mhp3
+    mhp3 := mhp2
+    mhp2 := mhp1
+    mhp1 := mhp0
+    mhp0 := mh2
+    mct5 := mct4
+    mct4 := mct3
+    mct3 := mct2
+    mct2 := mct1
+    mct1 := mct0
+    mct0 := mt2
+    mci5 := mci4
+    mci4 := mci3
+    mci3 := mci2
+    mci2 := mci1
+    mci1 := mci0
+    mci0 := bar_index
+    if not na(mcp1) and (mct0 - mct1) >= mSpanMs
+        mS1 = (mcp0 - mcp1) / (mct0 - mct1)
+        if f_valid(mcp0, mct0, mcp1, mct1, mcp2, mct2, mcp3, mct3, mcp4, mct4, mcp5, mct5, mcp1, mct1, mS1, mct0)
+            if na(mBestSlope) or mS1 > mBestSlope
+                mBestSlope := mS1
+                ma1p := mcp1
+                ma1t := mct1
+
+                ma1i := mci1
+                ma2p := mcp0
+                ma2t := mct0
+
+                ma2i := mci0
+                mWidth := f_width(mcp1, mct1, mS1, mhp0, mct0, mhp1, mct1, mhp2, mct2, mhp3, mct3, mhp4, mct4, mhp5, mct5, mct0)
+    if not na(mcp2) and (mct0 - mct2) >= mSpanMs
+        mS2 = (mcp0 - mcp2) / (mct0 - mct2)
+        if f_valid(mcp0, mct0, mcp1, mct1, mcp2, mct2, mcp3, mct3, mcp4, mct4, mcp5, mct5, mcp2, mct2, mS2, mct0)
+            if na(mBestSlope) or mS2 > mBestSlope
+                mBestSlope := mS2
+                ma1p := mcp2
+                ma1t := mct2
+
+                ma1i := mci2
+                ma2p := mcp0
+                ma2t := mct0
+
+                ma2i := mci0
+                mWidth := f_width(mcp2, mct2, mS2, mhp0, mct0, mhp1, mct1, mhp2, mct2, mhp3, mct3, mhp4, mct4, mhp5, mct5, mct0)
+    if not na(mcp3) and (mct0 - mct3) >= mSpanMs
+        mS3 = (mcp0 - mcp3) / (mct0 - mct3)
+        if f_valid(mcp0, mct0, mcp1, mct1, mcp2, mct2, mcp3, mct3, mcp4, mct4, mcp5, mct5, mcp3, mct3, mS3, mct0)
+            if na(mBestSlope) or mS3 > mBestSlope
+                mBestSlope := mS3
+                ma1p := mcp3
+                ma1t := mct3
+
+                ma1i := mci3
+                ma2p := mcp0
+                ma2t := mct0
+
+                ma2i := mci0
+                mWidth := f_width(mcp3, mct3, mS3, mhp0, mct0, mhp1, mct1, mhp2, mct2, mhp3, mct3, mhp4, mct4, mhp5, mct5, mct0)
+    if not na(mcp4) and (mct0 - mct4) >= mSpanMs
+        mS4 = (mcp0 - mcp4) / (mct0 - mct4)
+        if f_valid(mcp0, mct0, mcp1, mct1, mcp2, mct2, mcp3, mct3, mcp4, mct4, mcp5, mct5, mcp4, mct4, mS4, mct0)
+            if na(mBestSlope) or mS4 > mBestSlope
+                mBestSlope := mS4
+                ma1p := mcp4
+                ma1t := mct4
+
+                ma1i := mci4
+                ma2p := mcp0
+                ma2t := mct0
+
+                ma2i := mci0
+                mWidth := f_width(mcp4, mct4, mS4, mhp0, mct0, mhp1, mct1, mhp2, mct2, mhp3, mct3, mhp4, mct4, mhp5, mct5, mct0)
+    if not na(mcp5) and (mct0 - mct5) >= mSpanMs
+        mS5 = (mcp0 - mcp5) / (mct0 - mct5)
+        if f_valid(mcp0, mct0, mcp1, mct1, mcp2, mct2, mcp3, mct3, mcp4, mct4, mcp5, mct5, mcp5, mct5, mS5, mct0)
+            if na(mBestSlope) or mS5 > mBestSlope
+                mBestSlope := mS5
+                ma1p := mcp5
+                ma1t := mct5
+
+                ma1i := mci5
+                ma2p := mcp0
+                ma2t := mct0
+
+                ma2i := mci0
+                mWidth := f_width(mcp5, mct5, mS5, mhp0, mct0, mhp1, mct1, mhp2, mct2, mhp3, mct3, mhp4, mct4, mhp5, mct5, mct0)
+mLower = (hideMid or na(ma1i) or na(ma2i)) ? na : f_lineI(ma1p, ma1i, ma2p, ma2i, bar_index)
+mUpper = (hideMid or na(mLower) or na(mWidth)) ? na : mLower + mWidth
+
+// ═══════ БАЗОВЫЙ КАНАЛ (голубой, HTF) ═══════
+bHtfH = request.security(syminfo.tickerid, baseTF, high)
+bHtfL = request.security(syminfo.tickerid, baseTF, low)
+newBase = not na(baseMin) and ((baseTF == "1W" or baseTF == "W") ? weekofyear(time) != weekofyear(time[1]) : (baseTF == "1M" or baseTF == "M") ? (year(time) * 100 + month(time)) != (year(time[1]) * 100 + month(time[1])) : math.floor(time / (baseMin * 60000)) != math.floor(time[1] / (baseMin * 60000)))
+
+var float bl0 = na
+var float bl1 = na
+var float bl2 = na
+var float bl3 = na
+var float bl4 = na
+var float bh0 = na
+var float bh1 = na
+var float bh2 = na
+var float bh3 = na
+var float bh4 = na
+var float bt0 = na
+var float bt1 = na
+var float bt2 = na
+var float bt3 = na
+var float bt4 = na
+var float bLastLo = na
+var float bLastHi = na
+var float bLastB = na
+if na(bLastB)
+    bLastB := time
+if newBase
+    bLastLo := bHtfL[1]
+    bLastHi := bHtfH[1]
+    bl4 := bl3
+    bl3 := bl2
+    bl2 := bl1
+    bl1 := bl0
+    bl0 := bLastLo
+    bh4 := bh3
+    bh3 := bh2
+    bh2 := bh1
+    bh1 := bh0
+    bh0 := bLastHi
+    bt4 := bt3
+    bt3 := bt2
+    bt2 := bt1
+    bt1 := bt0
+    bt0 := bLastB
+    bLastB := time
+
+bPivot = newBase and not na(bl4) and bl2 < bl0 and bl2 < bl1 and bl2 < bl3 and bl2 < bl4
+var float bcp0 = na
+var float bcp1 = na
+var float bcp2 = na
+var float bcp3 = na
+var float bcp4 = na
+var float bcp5 = na
+var float bhp0 = na
+var float bhp1 = na
+var float bhp2 = na
+var float bhp3 = na
+var float bhp4 = na
+var float bhp5 = na
+var float bct0 = na
+var float bct1 = na
+var float bct2 = na
+var float bct3 = na
+var float bct4 = na
+var float bct5 = na
+var float bci0 = na
+var float bci1 = na
+var float bci2 = na
+var float bci3 = na
+var float bci4 = na
+var float bci5 = na
+var float bBestSlope = na
+var float ba1p = na
+var float ba1t = na
+var float ba2p = na
+var float ba2t = na
+var float ba1i = na
+var float ba2i = na
+var float bWidth = na
+bSpanMs = 4 * baseMin * 60000
+if not na(ba2t) and low < f_lineI(ba1p, ba1i, ba2p, ba2i, bar_index)
+    ba1p := na
+    ba1t := na
+    ba2p := na
+    ba2t := na
+    ba1i := na
+    ba2i := na
+    bBestSlope := na
+    bWidth := na
+if bPivot
+    bcp5 := bcp4
+    bcp4 := bcp3
+    bcp3 := bcp2
+    bcp2 := bcp1
+    bcp1 := bcp0
+    bcp0 := bl2
+    bhp5 := bhp4
+    bhp4 := bhp3
+    bhp3 := bhp2
+    bhp2 := bhp1
+    bhp1 := bhp0
+    bhp0 := bh2
+    bct5 := bct4
+    bct4 := bct3
+    bct3 := bct2
+    bct2 := bct1
+    bct1 := bct0
+    bct0 := bt2
+    bci5 := bci4
+    bci4 := bci3
+    bci3 := bci2
+    bci2 := bci1
+    bci1 := bci0
+    bci0 := bar_index
+    if not na(bcp1) and (bct0 - bct1) >= bSpanMs
+        bS1 = (bcp0 - bcp1) / (bct0 - bct1)
+        if f_valid(bcp0, bct0, bcp1, bct1, bcp2, bct2, bcp3, bct3, bcp4, bct4, bcp5, bct5, bcp1, bct1, bS1, bct0)
+            if na(bBestSlope) or bS1 > bBestSlope
+                bBestSlope := bS1
+                ba1p := bcp1
+                ba1t := bct1
+
+                ba1i := bci1
+                ba2p := bcp0
+                ba2t := bct0
+
+                ba2i := bci0
+                bWidth := f_width(bcp1, bct1, bS1, bhp0, bct0, bhp1, bct1, bhp2, bct2, bhp3, bct3, bhp4, bct4, bhp5, bct5, bct0)
+    if not na(bcp2) and (bct0 - bct2) >= bSpanMs
+        bS2 = (bcp0 - bcp2) / (bct0 - bct2)
+        if f_valid(bcp0, bct0, bcp1, bct1, bcp2, bct2, bcp3, bct3, bcp4, bct4, bcp5, bct5, bcp2, bct2, bS2, bct0)
+            if na(bBestSlope) or bS2 > bBestSlope
+                bBestSlope := bS2
+                ba1p := bcp2
+                ba1t := bct2
+
+                ba1i := bci2
+                ba2p := bcp0
+                ba2t := bct0
+
+                ba2i := bci0
+                bWidth := f_width(bcp2, bct2, bS2, bhp0, bct0, bhp1, bct1, bhp2, bct2, bhp3, bct3, bhp4, bct4, bhp5, bct5, bct0)
+    if not na(bcp3) and (bct0 - bct3) >= bSpanMs
+        bS3 = (bcp0 - bcp3) / (bct0 - bct3)
+        if f_valid(bcp0, bct0, bcp1, bct1, bcp2, bct2, bcp3, bct3, bcp4, bct4, bcp5, bct5, bcp3, bct3, bS3, bct0)
+            if na(bBestSlope) or bS3 > bBestSlope
+                bBestSlope := bS3
+                ba1p := bcp3
+                ba1t := bct3
+
+                ba1i := bci3
+                ba2p := bcp0
+                ba2t := bct0
+
+                ba2i := bci0
+                bWidth := f_width(bcp3, bct3, bS3, bhp0, bct0, bhp1, bct1, bhp2, bct2, bhp3, bct3, bhp4, bct4, bhp5, bct5, bct0)
+    if not na(bcp4) and (bct0 - bct4) >= bSpanMs
+        bS4 = (bcp0 - bcp4) / (bct0 - bct4)
+        if f_valid(bcp0, bct0, bcp1, bct1, bcp2, bct2, bcp3, bct3, bcp4, bct4, bcp5, bct5, bcp4, bct4, bS4, bct0)
+            if na(bBestSlope) or bS4 > bBestSlope
+                bBestSlope := bS4
+                ba1p := bcp4
+                ba1t := bct4
+
+                ba1i := bci4
+                ba2p := bcp0
+                ba2t := bct0
+
+                ba2i := bci0
+                bWidth := f_width(bcp4, bct4, bS4, bhp0, bct0, bhp1, bct1, bhp2, bct2, bhp3, bct3, bhp4, bct4, bhp5, bct5, bct0)
+    if not na(bcp5) and (bct0 - bct5) >= bSpanMs
+        bS5 = (bcp0 - bcp5) / (bct0 - bct5)
+        if f_valid(bcp0, bct0, bcp1, bct1, bcp2, bct2, bcp3, bct3, bcp4, bct4, bcp5, bct5, bcp5, bct5, bS5, bct0)
+            if na(bBestSlope) or bS5 > bBestSlope
+                bBestSlope := bS5
+                ba1p := bcp5
+                ba1t := bct5
+
+                ba1i := bci5
+                ba2p := bcp0
+                ba2t := bct0
+
+                ba2i := bci0
+                bWidth := f_width(bcp5, bct5, bS5, bhp0, bct0, bhp1, bct1, bhp2, bct2, bhp3, bct3, bhp4, bct4, bhp5, bct5, bct0)
+bLower = (hideBase or na(ba1i) or na(ba2i)) ? na : f_lineI(ba1p, ba1i, ba2p, ba2i, bar_index)
+bUpper = (hideBase or na(bLower) or na(bWidth)) ? na : bLower + bWidth
+
+// ═══════ ТЕКУЩИЙ КАНАЛ (оранжевый): 0 = бары графика, иначе HTF; якоря = два последних ═══════
+cHtfH = request.security(syminfo.tickerid, curTF, high)
+cHtfL = request.security(syminfo.tickerid, curTF, low)
+newCurHtf = curMin > 0 and ((curTF == "1W" or curTF == "W") ? weekofyear(time) != weekofyear(time[1]) : (curTF == "1M" or curTF == "M") ? (year(time) * 100 + month(time)) != (year(time[1]) * 100 + month(time[1])) : math.floor(time / (curMin * 60000)) != math.floor(time[1] / (curMin * 60000)))
+
+var float cl0 = na
+var float cl1 = na
+var float cl2 = na
+var float cl3 = na
+var float cl4 = na
+var float ch0 = na
+var float ch1 = na
+var float ch2 = na
+var float ch3 = na
+var float ch4 = na
+var float ct0 = na
+var float ct1 = na
+var float ct2 = na
+var float ct3 = na
+var float ct4 = na
+var float cLastB = na
+if na(cLastB)
+    cLastB := time
+if newCurHtf
+    cl4 := cl3
+    cl3 := cl2
+    cl2 := cl1
+    cl1 := cl0
+    cl0 := cHtfL[1]
+    ch4 := ch3
+    ch3 := ch2
+    ch2 := ch1
+    ch1 := ch0
+    ch0 := cHtfH[1]
+    ct4 := ct3
+    ct3 := ct2
+    ct2 := ct1
+    ct1 := ct0
+    ct0 := cLastB
+    cLastB := time
+
+cPivotHtf = newCurHtf and not na(cl4) and cl2 < cl0 and cl2 < cl1 and cl2 < cl3 and cl2 < cl4
+var float ccp0 = na
+var float ccp1 = na
+var float ccp2 = na
+var float ccp3 = na
+var float ccp4 = na
+var float ccp5 = na
+var float chp0 = na
+var float chp1 = na
+var float chp2 = na
+var float chp3 = na
+var float chp4 = na
+var float chp5 = na
+var float cct0 = na
+var float cct1 = na
+var float cct2 = na
+var float cct3 = na
+var float cct4 = na
+var float cct5 = na
+var float cci0 = na
+var float cci1 = na
+var float cci2 = na
+var float cci3 = na
+var float cci4 = na
+var float cci5 = na
+var float ca1p = na
+var float ca1t = na
+var float ca2p = na
+var float ca2t = na
+var float ca1i = na
+var float ca2i = na
+var float cWidthHtf = na
+cOkHtf = na(ca2t) ? true : (cct0 - ca2t) >= 4 * curMin * 60000
+if cPivotHtf
+    ccp5 := ccp4
+    ccp4 := ccp3
+    ccp3 := ccp2
+    ccp2 := ccp1
+    ccp1 := ccp0
+    ccp0 := cl2
+    chp5 := chp4
+    chp4 := chp3
+    chp3 := chp2
+    chp2 := chp1
+    chp1 := chp0
+    chp0 := ch2
+    cct5 := cct4
+    cct4 := cct3
+    cct3 := cct2
+    cct2 := cct1
+    cct1 := cct0
+    cct0 := ct2
+    cci5 := cci4
+    cci4 := cci3
+    cci3 := cci2
+    cci2 := cci1
+    cci1 := cci0
+    cci0 := bar_index
+    if cOkHtf
+        ca1p := ca2p
+        ca1t := ca2t
+        ca2p := ccp0
+        ca2t := cct0
+
+        ca2i := cci0
+        cWidthHtf := f_width(ca1p, ca1t, (ca2p - ca1p) / (ca2t - ca1t), chp0, cct0, chp1, cct1, chp2, cct2, chp3, cct3, chp4, cct4, chp5, cct5, cct0)
+cLowerHtf = (hideCurHtf or na(ca1i) or na(ca2i)) ? na : f_lineI(ca1p, ca1i, ca2p, ca2i, bar_index)
+cUpperHtf = (hideCurHtf or na(cLowerHtf) or na(cWidthHtf)) ? na : cLowerHtf + cWidthHtf
+
+// Локальная ветвь (curMin == 0): якоря = фрактальные минимумы баров графика (L = curL)
+cL = low[curL]
+cH = high[curL]
+cIsLow = true
+cIsHigh = true
+for i = 0 to curL*2
+    if i != curL
+        if low[i] <= cL
+            cIsLow := false
+        if high[i] >= cH
+            cIsHigh := false
+
+var float la1p = na
+var float la1t = na
+var float la2p = na
+var float la2t = na
+var float la1i = na
+var int la2i = na
+var float lWidth = na
+var float lhp0 = na
+var float lhp1 = na
+var float lhp2 = na
+var float lhp3 = na
+var float lhp4 = na
+var float lhp5 = na
+var float lht0 = na
+var float lht1 = na
+var float lht2 = na
+var float lht3 = na
+var float lht4 = na
+var float lht5 = na
+if cIsHigh
+    lhp5 := lhp4
+    lhp4 := lhp3
+    lhp3 := lhp2
+    lhp2 := lhp1
+    lhp1 := lhp0
+    lhp0 := cH
+    lht5 := lht4
+    lht4 := lht3
+    lht3 := lht2
+    lht2 := lht1
+    lht1 := lht0
+    lht0 := time[curL]
+lOk = na(la2t) ? true : (bar_index - curL - la2i) >= curL * 2
+if cIsLow and lOk
+    la1p := la2p
+    la1t := la2t
+    la2p := cL
+    la1i := la2i
+    la2t := time[curL]
+    la2i := bar_index - curL
+    lWidth := f_width(la1p, la1t, (la2p - la1p) / (la2t - la1t), lhp0, lht0, lhp1, lht1, lhp2, lht2, lhp3, lht3, lhp4, lht4, lhp5, lht5, la2t)
+cLowerLoc = (na(la1i) or na(la2i)) ? na : f_lineI(la1p, la1i, la2p, la2i, bar_index)
+cUpperLoc = (na(cLowerLoc) or na(lWidth)) ? na : cLowerLoc + lWidth
+
+cLower = curMin == 0 ? cLowerLoc : cLowerHtf
+cUpper = curMin == 0 ? cUpperLoc : cUpperHtf
+
+// ═══════ EMA + УРОВНИ ═══════
+emaLine    = ta.ema(close, emaLen)
+support    = (showSR and not hideBase) ? bLastLo : na
+resistance = (showSR and not hideBase) ? bLastHi : na
+
+// ═══════ СИГНАЛЫ v11: пресеты КФТС + логика v10 «Тренд → Зона → Триггер» + legacy ═══════
+tol = close * tolPct / 100
+
+// ── Эффективные значения параметров: пресет или ручные («Свой») ──
+pCons = preset == "🛡️ Консервативный"
+pAgg  = preset == "⚡ Агрессивный"
+pVol  = preset == "🌊 Волатильный"
+pCust = preset == "🎛️ Свой"
+trendSrcE    = pCust ? trendSrc    : pCons ? "both" : "base"
+trigModeE    = pCust ? trigMode    : pCons ? "pivot" : pAgg ? "cross" : "bounce"
+stopModeE    = pCust ? stopMode    : pVol ? "channel" : "percent"
+stopPctE     = pCust ? stopPct     : pAgg ? 0.5 : 0.3
+slFracE      = pCust ? slFrac      : pVol ? 0.35 : 0.25
+zoneFracE    = pCust ? zoneFrac    : pCons ? 0.15 : pAgg ? 0.45 : pVol ? 0.35 : 0.25
+minRRE       = pCust ? minRR       : pCons ? 4 : pAgg ? 1.5 : pVol ? 2 : 3
+cooldownE    = pCust ? cooldown    : pCons ? 10 : pAgg ? 2 : pVol ? 8 : 5
+minTestsE    = pCust ? minTests    : pCons ? 3 : pAgg ? 1 : 2
+emaEntryE    = pCust ? emaEntry    : not pCons
+sigBreakoutE = pCust ? sigBreakout : pAgg
+
+// ── Рабочий канал КФТС: по умолчанию Base (нулевой, широкий — как на скринах автора),
+//    опционально Mid (основной); если Mid выбран, но скрыт иерархией — fallback на Base ──
+useMid = sigChannel == "mid" and not hideMid
+wLower = useMid ? mLower : bLower
+wUpper = useMid ? mUpper : bUpper
+wWidth = useMid ? mWidth : bWidth
+wPivotLo = useMid ? mcp0 : bcp0
+wPivotHi = useMid ? mhp0 : bhp0
+
+// ── legacy (логика v9): ИЛИ всех касаний/пересечений включённых границ и уровней ──
+buyCur  = showCur and not na(cLower) and (ta.crossover(close, cLower) or (low <= cLower + tol and close > cLower and close > open))
+sellCur = showCur and not na(cUpper) and (ta.crossunder(close, cUpper) or (high >= cUpper - tol and close < cUpper and close < open))
+buyMid  = showMid and not na(mLower) and (ta.crossover(close, mLower) or (low <= mLower + tol and close > mLower and close > open))
+sellMid = showMid and not na(mUpper) and (ta.crossunder(close, mUpper) or (high >= mUpper - tol and close < mUpper and close < open))
+buyBase = showBase and not na(bLower) and (ta.crossover(close, bLower) or (low <= bLower + tol and close > bLower and close > open))
+sellBase = showBase and not na(bUpper) and (ta.crossunder(close, bUpper) or (high >= bUpper - tol and close < bUpper and close < open))
+buyL  = (not na(support) and ta.crossover(close, support)) or (manual1 > 0 and ta.crossover(close, manual1)) or (manual2 > 0 and ta.crossover(close, manual2))
+sellL = (not na(resistance) and ta.crossunder(close, resistance)) or (manual1 > 0 and ta.crossunder(close, manual1)) or (manual2 > 0 and ta.crossunder(close, manual2))
+buyLegacy  = buyCur or buyMid or buyBase or buyL
+sellLegacy = sellCur or sellMid or sellBase or sellL
+
+// ── Ступень 1: режим нулевого (Base) канала ──
+bSlopeI = (na(ba1i) or na(ba2i) or ba2i == ba1i) ? na : (ba2p - ba1p) / (ba2i - ba1i)
+baseUp = not na(bSlopeI) and bSlopeI > 0 and not na(bLower) and close > bLower
+baseDn = not na(bSlopeI) and bSlopeI < 0 and not na(bUpper) and close < bUpper
+// п.39: свежесть режима — якоря Base не обновлялись дольше Regime Max Age Bars (0 = выкл).
+// Пивоты появляются постоянно, а якоря «замерзают» именно на истощении тренда —
+// считаем возраст от последней смены якорной пары, а не от последнего пивота.
+var float prevBa2i39 = na
+var int bAnchorBar39 = na
+if not na(ba2i) and (na(prevBa2i39) or ba2i != prevBa2i39)
+    bAnchorBar39 := bar_index
+prevBa2i39 := ba2i
+regimeFresh = regimeMaxAge <= 0 or (not na(bAnchorBar39) and bar_index - bAnchorBar39 <= regimeMaxAge)
+regUp = (trendSrcE == "off" ? true : trendSrcE == "ema" ? close > emaLine : trendSrcE == "both" ? (baseUp and close > emaLine) : baseUp) and regimeFresh
+regDn = (trendSrcE == "off" ? true : trendSrcE == "ema" ? close < emaLine : trendSrcE == "both" ? (baseDn and close < emaLine) : baseDn) and regimeFresh
+
+// ── Волновой фильтр (формальный прокси Эллиотта): higher low / lower high + глубина коррекции ──
+waveUp = not waveFilter ? true : (not na(bcp0) and not na(bcp1) and bcp0 > bcp1 and close > bcp1)
+waveDn = not waveFilter ? true : (not na(bhp0) and not na(bhp1) and bhp0 < bhp1 and close < bhp1)
+brokenUp = waveFilter and not na(bcp1) and close < bcp1
+brokenDn = waveFilter and not na(bhp1) and close > bhp1
+
+// ── Сильные горизонтальные уровни: Base-фракталы + счётчик отказов (слом уровня = отброс) ──
+var float hs0 = na
+var float hs1 = na
+var float hs2 = na
+var float hr0 = na
+var float hr1 = na
+var float hr2 = na
+var int hsT0 = 0
+var int hsT1 = 0
+var int hsT2 = 0
+var int hrT0 = 0
+var int hrT1 = 0
+var int hrT2 = 0
+var bool hsL0 = false
+var bool hsL1 = false
+var bool hsL2 = false
+var bool hrL0 = false
+var bool hrL1 = false
+var bool hrL2 = false
+if bPivot
+    hs2 := hs1
+    hs1 := hs0
+    hs0 := bl2
+    hsT2 := hsT1
+    hsT1 := hsT0
+    hsT0 := 0
+    hsL2 := hsL1
+    hsL1 := hsL0
+    hsL0 := false
+    hr2 := hr1
+    hr1 := hr0
+    hr0 := bh2
+    hrT2 := hrT1
+    hrT1 := hrT0
+    hrT0 := 0
+    hrL2 := hrL1
+    hrL1 := hrL0
+    hrL0 := false
+if not na(hs0)
+    if close < hs0
+        hs0 := na
+        hsT0 := 0
+    if not na(hs0)
+        if low <= hs0 + tol and close > hs0 and not hsL0
+            hsT0 := hsT0 + 1
+            hsL0 := true
+        if low > hs0 + tol
+            hsL0 := false
+if not na(hs1)
+    if close < hs1
+        hs1 := na
+        hsT1 := 0
+    if not na(hs1)
+        if low <= hs1 + tol and close > hs1 and not hsL1
+            hsT1 := hsT1 + 1
+            hsL1 := true
+        if low > hs1 + tol
+            hsL1 := false
+if not na(hs2)
+    if close < hs2
+        hs2 := na
+        hsT2 := 0
+    if not na(hs2)
+        if low <= hs2 + tol and close > hs2 and not hsL2
+            hsT2 := hsT2 + 1
+            hsL2 := true
+        if low > hs2 + tol
+            hsL2 := false
+if not na(hr0)
+    if close > hr0
+        hr0 := na
+        hrT0 := 0
+    if not na(hr0)
+        if high >= hr0 - tol and close < hr0 and not hrL0
+            hrT0 := hrT0 + 1
+            hrL0 := true
+        if high < hr0 - tol
+            hrL0 := false
+if not na(hr1)
+    if close > hr1
+        hr1 := na
+        hrT1 := 0
+    if not na(hr1)
+        if high >= hr1 - tol and close < hr1 and not hrL1
+            hrT1 := hrT1 + 1
+            hrL1 := true
+        if high < hr1 - tol
+            hrL1 := false
+if not na(hr2)
+    if close > hr2
+        hr2 := na
+        hrT2 := 0
+    if not na(hr2)
+        if high >= hr2 - tol and close < hr2 and not hrL2
+            hrT2 := hrT2 + 1
+            hrL2 := true
+        if high < hr2 - tol
+            hrL2 := false
+
+// ── Ступень 2: зона основного (Mid) канала + защёлка эпизода касания ──
+var bool touchLo = false
+var bool touchHi = false
+zoneLo = not na(wLower) and not na(wWidth) and low <= wLower + wWidth * zoneFracE
+zoneHi = not na(wUpper) and not na(wWidth) and high >= wUpper - wWidth * zoneFracE
+if zoneLo and regUp and waveUp
+    touchLo := true
+if zoneHi and regDn and waveDn
+    touchHi := true
+if brokenUp or (not na(wLower) and not na(wWidth) and close > wLower + wWidth * 0.6)
+    touchLo := false
+if brokenDn or (not na(wUpper) and not na(wWidth) and close < wUpper - wWidth * 0.6)
+    touchHi := false
+
+// ── Ступень 3: триггер подтверждающей свечи / возврата / Cur-фрактала ──
+bullBar = close > open and close > close[1]
+bearBar = close < open and close < close[1]
+// зона подтверждения = low/high ТЕКУЩЕЙ свечи в зоне (тень бара учитывается, close может быть выше)
+trigBuy  = trigModeE == "cross" ? (not na(wLower) and ta.crossover(close, wLower) and zoneLo) : trigModeE == "pivot" ? (cIsLow and not na(wLower) and not na(wWidth) and low[curL] <= wLower + wWidth * zoneFracE and close > wLower) : (touchLo and bullBar and not na(wLower) and close > wLower and zoneLo)
+trigSell = trigModeE == "cross" ? (not na(wUpper) and ta.crossunder(close, wUpper) and zoneHi) : trigModeE == "pivot" ? (cIsHigh and not na(wUpper) and not na(wWidth) and high[curL] >= wUpper - wWidth * zoneFracE and close < wUpper) : (touchHi and bearBar and not na(wUpper) and close < wUpper and zoneHi)
+
+// ── EMA233 как динамическая опора входа внутри канала ──
+emaInMid = not na(wLower) and not na(wUpper) and emaLine > wLower and emaLine < wUpper
+emaBuy  = emaEntryE and emaInMid and low <= emaLine + tol and close > emaLine and bullBar
+emaSell = emaEntryE and emaInMid and high >= emaLine - tol and close < emaLine and bearBar
+
+// ── Сильные фрактальные уровни как источник входа ──
+lvlBuy  = levelEntry and ((not na(hs0) and hsT0 >= minTestsE and low <= hs0 + tol and close > hs0) or (not na(hs1) and hsT1 >= minTestsE and low <= hs1 + tol and close > hs1) or (not na(hs2) and hsT2 >= minTestsE and low <= hs2 + tol and close > hs2))
+lvlSell = levelEntry and ((not na(hr0) and hrT0 >= minTestsE and high >= hr0 - tol and close < hr0) or (not na(hr1) and hrT1 >= minTestsE and high >= hr1 - tol and close < hr1) or (not na(hr2) and hrT2 >= minTestsE and high >= hr2 - tol and close < hr2))
+
+// ── Геометрия риска: стоп за фракталом РАБОЧЕГО канала / за границей / процент; цели по каналу; фильтр R/R ──
+slChannelBuy  = (not na(wLower) and not na(wWidth)) ? wLower - wWidth * slFracE : na
+slChannelSell = (not na(wUpper) and not na(wWidth)) ? wUpper + wWidth * slFracE : na
+slBuy  = stopModeE == "percent" ? close * (1 - stopPctE / 100) : (stopModeE == "fractal" and not na(wPivotLo) and wPivotLo < close) ? wPivotLo - tol : slChannelBuy
+slSell = stopModeE == "percent" ? close * (1 + stopPctE / 100) : (stopModeE == "fractal" and not na(wPivotHi) and wPivotHi > close) ? wPivotHi + tol : slChannelSell
+tp1Buy  = (not na(wLower) and not na(wWidth)) ? wLower + wWidth * 0.5 : na
+tp1Sell = (not na(wUpper) and not na(wWidth)) ? wUpper - wWidth * 0.5 : na
+tp2Buy  = wUpper
+tp2Sell = wLower
+rrBuy  = (not na(slBuy) and not na(tp2Buy) and close > slBuy) ? (tp2Buy - close) / (close - slBuy) : na
+rrSell = (not na(slSell) and not na(tp2Sell) and close < slSell) ? (close - tp2Sell) / (slSell - close) : na
+rrOkBuy  = minRRE <= 0 ? true : (not na(rrBuy) and rrBuy >= minRRE)
+rrOkSell = minRRE <= 0 ? true : (not na(rrSell) and rrSell >= minRRE)
+
+// ── Нерегулярный канал: опциональные пробои Mid с целью «ширина от пробоя» ──
+boBuy  = sigBreakoutE and not na(wUpper) and not na(wWidth) and ta.crossover(close, wUpper)
+boSell = sigBreakoutE and not na(wLower) and not na(wWidth) and ta.crossunder(close, wLower)
+slBoBuy  = (not na(wUpper) and not na(wWidth)) ? wUpper - wWidth * slFracE : na
+slBoSell = (not na(wLower) and not na(wWidth)) ? wLower + wWidth * slFracE : na
+tpBoBuy  = (not na(wUpper) and not na(wWidth)) ? wUpper + wWidth : na
+tpBoSell = (not na(wLower) and not na(wWidth)) ? wLower - wWidth : na
+rrBoBuy  = (not na(slBoBuy) and not na(tpBoBuy) and close > slBoBuy) ? (tpBoBuy - close) / (close - slBoBuy) : na
+rrBoSell = (not na(slBoSell) and not na(tpBoSell) and close < slBoSell) ? (close - tpBoSell) / (slBoSell - close) : na
+
+// ── Сборка: режим И волны И источник И риск; cooldown; один сигнал на эпизод ──
+buyCore  = regUp and waveUp and not brokenUp and (trigBuy or emaBuy or lvlBuy) and rrOkBuy
+sellCore = regDn and waveDn and not brokenDn and (trigSell or emaSell or lvlSell) and rrOkSell
+buyBo  = boBuy and regUp and waveUp and (minRRE <= 0 or (not na(rrBoBuy) and rrBoBuy >= minRRE))
+sellBo = boSell and regDn and waveDn and (minRRE <= 0 or (not na(rrBoSell) and rrBoSell >= minRRE))
+var int lastBuyBar = na
+var int lastSellBar = na
+buyTrend  = (buyCore or buyBo) and (na(lastBuyBar) or bar_index - lastBuyBar >= cooldownE)
+sellTrend = (sellCore or sellBo) and (na(lastSellBar) or bar_index - lastSellBar >= cooldownE)
+rawBuy  = sigMode == "legacy" ? buyLegacy : (buyTrend or (sigLevels and buyL))
+rawSell = sigMode == "legacy" ? sellLegacy : (sellTrend or (sigLevels and sellL))
+// п.39: явный fade-режим (то, что раньше делала инверсия бота)
+buySignal  = sigDirection == "fade" ? rawSell : rawBuy
+sellSignal = sigDirection == "fade" ? rawBuy : rawSell
+
+// ── Геометрия последнего сигнала: визуальный ориентир R:R (SL/TP1/TP2) ──
+var float sigSL = na
+var float sigTP1 = na
+var float sigTP2 = na
+// п.39: cooldown/защёлки ведутся по RAW-сигналам (fade не должен менять генерацию),
+// геометрия SL/TP — по направлению выпущенного сигнала
+if rawBuy and sigMode == "trend"
+    lastBuyBar := bar_index
+    touchLo := false
+if rawSell and sigMode == "trend"
+    lastSellBar := bar_index
+    touchHi := false
+if buySignal and sigMode == "trend"
+    sigSL := sigDirection == "fade" ? (sellCore ? slSell : slBoSell) : (buyCore ? slBuy : slBoBuy)
+    sigTP1 := sigDirection == "fade" ? (sellCore ? tp1Sell : na) : (buyCore ? tp1Buy : na)
+    sigTP2 := sigDirection == "fade" ? (sellCore ? tp2Sell : tpBoSell) : (buyCore ? tp2Buy : tpBoBuy)
+if sellSignal and sigMode == "trend"
+    sigSL := sigDirection == "fade" ? (buyCore ? slBuy : slBoBuy) : (sellCore ? slSell : slBoSell)
+    sigTP1 := sigDirection == "fade" ? (buyCore ? tp1Buy : na) : (sellCore ? tp1Sell : na)
+    sigTP2 := sigDirection == "fade" ? (buyCore ? tp2Buy : tpBoBuy) : (sellCore ? tp2Sell : tpBoSell)
+
+// ═══════ ВИЗУАЛИЗАЦИЯ ═══════
+plot(showCur ? cLower : na, "Cur Lower", color.orange, 2)
+plot(showCur ? cUpper : na, "Cur Upper", color.orange, 2)
+plot(showMid ? mLower : na, "Mid Lower", color.lime, 2)
+plot(showMid ? mUpper : na, "Mid Upper", color.lime, 2)
+plot(showBase ? bLower : na, "Base Lower", color.new(color.blue, 30), 2)
+plot(showBase ? bUpper : na, "Base Upper", color.new(color.blue, 30), 2)
+plot(showEMA ? emaLine : na, "EMA", color.gray, 2)
+plot(support, "Support", color.new(color.green, 40), 1, plot.style_linebr)
+plot(resistance, "Resistance", color.new(color.red, 40), 1, plot.style_linebr)
+plot(manual1 > 0 ? manual1 : na, "Level 1", color.blue, 1, plot.style_linebr)
+plot(manual2 > 0 ? manual2 : na, "Level 2", color.blue, 1, plot.style_linebr)
+// п.39: лимитки для retest-входа (граница рабочего канала ± допуск); видны только в retest
+plot(entryMode == "retest" and buySignal ? wLower + tol : na, "SigBuyLimit", color.new(color.green, 0), 1, plot.style_linebr)
+plot(entryMode == "retest" and sellSignal ? wUpper - tol : na, "SigSellLimit", color.new(color.red, 0), 1, plot.style_linebr)
+plot(showRisk and sigMode == "trend" ? sigSL : na, "Signal SL", color.new(color.red, 20), 1, plot.style_linebr)
+plot(showRisk and sigMode == "trend" ? sigTP1 : na, "Signal TP1", color.new(color.green, 50), 1, plot.style_linebr)
+plot(showRisk and sigMode == "trend" ? sigTP2 : na, "Signal TP2", color.new(color.green, 20), 1, plot.style_linebr)
+plot(levelEntry and showSR and not na(hs0) and hsT0 >= minTestsE ? hs0 : na, "Fractal Sup 1", color.new(color.green, 70), 1, plot.style_linebr)
+plot(levelEntry and showSR and not na(hs1) and hsT1 >= minTestsE ? hs1 : na, "Fractal Sup 2", color.new(color.green, 70), 1, plot.style_linebr)
+plot(levelEntry and showSR and not na(hs2) and hsT2 >= minTestsE ? hs2 : na, "Fractal Sup 3", color.new(color.green, 70), 1, plot.style_linebr)
+plot(levelEntry and showSR and not na(hr0) and hrT0 >= minTestsE ? hr0 : na, "Fractal Res 1", color.new(color.red, 70), 1, plot.style_linebr)
+plot(levelEntry and showSR and not na(hr1) and hrT1 >= minTestsE ? hr1 : na, "Fractal Res 2", color.new(color.red, 70), 1, plot.style_linebr)
+plot(levelEntry and showSR and not na(hr2) and hrT2 >= minTestsE ? hr2 : na, "Fractal Res 3", color.new(color.red, 70), 1, plot.style_linebr)
+
+plotshape(buySignal,  "BUY",  shape.labelup,   location.belowbar, color=color.green, text="BUY",  size=size.small)
+plotshape(sellSignal, "SELL", shape.labeldown, location.abovebar, color=color.red,   text="SELL", size=size.small)
+
+// ── Служебные plot'ы выпрямления (пункт 23): бот их не рисует, а перезаписывает ──
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la1p : ca1p) : na, "__CurA1P")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la1t : ca1t) : na, "__CurA1T")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la2p : ca2p) : na, "__CurA2P")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la2t : ca2t) : na, "__CurA2T")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? lWidth : cWidthHtf) : na, "__CurW")
+plot(exposeAnchors and showMid and not hideMid ? ma1p : na, "__MidA1P")
+plot(exposeAnchors and showMid and not hideMid ? ma1t : na, "__MidA1T")
+plot(exposeAnchors and showMid and not hideMid ? ma2p : na, "__MidA2P")
+plot(exposeAnchors and showMid and not hideMid ? ma2t : na, "__MidA2T")
+plot(exposeAnchors and showMid and not hideMid ? mWidth : na, "__MidW")
+plot(exposeAnchors and showBase and not hideBase ? ba1p : na, "__BaseA1P")
+plot(exposeAnchors and showBase and not hideBase ? ba1t : na, "__BaseA1T")
+plot(exposeAnchors and showBase and not hideBase ? ba2p : na, "__BaseA2P")
+plot(exposeAnchors and showBase and not hideBase ? ba2t : na, "__BaseA2T")
+plot(exposeAnchors and showBase and not hideBase ? bWidth : na, "__BaseW")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la1i : ca1i) : na, "__CurA1I")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la2i : ca2i) : na, "__CurA2I")
+plot(exposeAnchors and showMid and not hideMid ? ma1i : na, "__MidA1I")
+plot(exposeAnchors and showMid and not hideMid ? ma2i : na, "__MidA2I")
+plot(exposeAnchors and showBase and not hideBase ? ba1i : na, "__BaseA1I")
+plot(exposeAnchors and showBase and not hideBase ? ba2i : na, "__BaseA2I")
