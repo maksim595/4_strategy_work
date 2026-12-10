@@ -1,0 +1,158 @@
+//@version=5
+indicator("Canals HTF v4", overlay=true)
+
+// ═══════ КАНАЛЫ С ИЕРАРХИЕЙ ТФ (Pine-only, без правок HTML) ═══════
+// Текущий канал (бары графика, L=2) + средний и базовый каналы
+// из старших ТФ через request.security (выборка завершённых HTF-баров).
+// Наклон по минимумам, верхняя граница строго параллельная.
+// Серая EMA с настраиваемым периодом, чекбоксы отображения, уровни S/R.
+
+// ── Параметры ──
+Lcur     = input.int(2, "Current Channel L", minval=1, maxval=5)
+midTF    = input.string("240", "Mid TF", options=["60", "240", "D", "W"])
+baseTF   = input.string("D", "Base TF", options=["240", "D", "W"])
+emaLen   = input.int(233, "EMA Period", minval=5, maxval=500)
+tolPct   = input.float(0.05, "Touch Tolerance %", minval=0.01, maxval=1.0, step=0.01)
+showCur  = input.bool(true, "Show Current Channel")
+showMid  = input.bool(true, "Show Mid Channel")
+showBase = input.bool(true, "Show Base Channel")
+showEMA  = input.bool(true, "Show EMA")
+showSR   = input.bool(true, "Show S/R Levels")
+manual1  = input.float(0.0, "Manual Level 1", step=1)
+manual2  = input.float(0.0, "Manual Level 2", step=1)
+
+// ── Секунды интервалов HTF ──
+midSec  = midTF == "60" ? 3600 : midTF == "240" ? 14400 : midTF == "D" ? 86400 : 604800
+baseSec = baseTF == "240" ? 14400 : baseTF == "D" ? 86400 : 604800
+
+// ── HTF-данные через request.security ──
+mHtfH = request.security(syminfo.tickerid, midTF, high)
+mHtfL = request.security(syminfo.tickerid, midTF, low)
+bHtfH = request.security(syminfo.tickerid, baseTF, high)
+bHtfL = request.security(syminfo.tickerid, baseTF, low)
+
+// ── Границы завершённых HTF-баров (time в мс, как передаёт бот) ──
+newMid  = math.floor(time / (midSec * 1000)) != math.floor(time[1] / (midSec * 1000))
+newBase = math.floor(time / (baseSec * 1000)) != math.floor(time[1] / (baseSec * 1000))
+
+// ═══════ СРЕДНИЙ КАНАЛ (жёлто-зелёный, HTF) ═══════
+var float mLo1 = na
+var float mLo2 = na
+var float mLo3 = na
+var float mHi1 = na
+var float mHi2 = na
+var float mHi3 = na
+var int mIdx = 0
+var int mLoB1 = na
+var int mLoB2 = na
+var int mHiB1 = na
+if newMid
+    mIdx := mIdx + 1
+    mLo3 := mLo2
+    mLo2 := mLo1
+    mLo1 := mHtfL
+    mHi3 := mHi2
+    mHi2 := mHi1
+    mHi1 := mHtfH
+    if not na(mLo2)
+        mLoB2 := mLoB1
+        mLoB1 := mIdx
+    if not na(mHi2)
+        mHiB1 := mIdx
+
+var float mSlope = na
+if not na(mLo2) and not na(mLoB1) and not na(mLoB2) and mLoB1 != mLoB2
+    mSlope := (mLo1 - mLo2) / (mLoB1 - mLoB2)
+mLower = (na(mLo1) or na(mSlope)) ? na : mLo1 + mSlope * (mIdx - mLoB1)
+mUpper = (na(mHi1) or na(mSlope)) ? na : mHi1 + mSlope * (mIdx - mHiB1)
+
+// ═══════ БАЗОВЫЙ КАНАЛ (голубой, HTF) ═══════
+var float bLo1 = na
+var float bLo2 = na
+var float bHi1 = na
+var int bIdx = 0
+var int bLoB1 = na
+var int bLoB2 = na
+var int bHiB1 = na
+if newBase
+    bIdx := bIdx + 1
+    bLo2 := bLo1
+    bLo1 := bHtfL
+    bHi1 := bHtfH
+    if not na(bLo2)
+        bLoB2 := bLoB1
+        bLoB1 := bIdx
+    bHiB1 := bIdx
+
+var float bSlope = na
+if not na(bLo2) and not na(bLoB1) and not na(bLoB2) and bLoB1 != bLoB2
+    bSlope := (bLo1 - bLo2) / (bLoB1 - bLoB2)
+bLower = (na(bLo1) or na(bSlope)) ? na : bLo1 + bSlope * (bIdx - bLoB1)
+bUpper = (na(bHi1) or na(bSlope)) ? na : bHi1 + bSlope * (bIdx - bHiB1)
+
+// ═══════ ТЕКУЩИЙ КАНАЛ (оранжевый, бары графика) ═══════
+cH = high[Lcur]
+cL = low[Lcur]
+cIsHigh = true
+cIsLow = true
+for i = 0 to Lcur*2
+    if i != Lcur
+        if high[i] >= cH
+            cIsHigh := false
+        if low[i] <= cL
+            cIsLow := false
+
+var float cLo1 = na
+var float cLo2 = na
+var int cLoB1 = na
+var int cLoB2 = na
+var float cHi1 = na
+var int cHiB1 = na
+if cIsLow
+    cLo2 := cLo1
+    cLoB2 := cLoB1
+    cLo1 := cL
+    cLoB1 := bar_index - Lcur
+if cIsHigh
+    cHi1 := cH
+    cHiB1 := bar_index - Lcur
+
+var float cSlope = na
+if not na(cLo2) and cLoB1 != cLoB2
+    cSlope := (cLo1 - cLo2) / (cLoB1 - cLoB2)
+cLower = (na(cLo1) or na(cSlope)) ? na : cLo1 + cSlope * (bar_index - cLoB1)
+cUpper = (na(cHi1) or na(cSlope)) ? na : cHi1 + cSlope * (bar_index - cHiB1)
+
+// ═══════ EMA + УРОВНИ ═══════
+emaLine    = ta.ema(close, emaLen)
+support    = showSR ? bLo1 : na
+resistance = showSR ? bHi1 : na
+
+// ═══════ СИГНАЛЫ (только от включённых каналов/уровней) ═══════
+tol = close * tolPct / 100
+buyCur  = showCur and not na(cLower) and (ta.crossover(close, cLower) or (low <= cLower + tol and close > cLower and close > open))
+sellCur = showCur and not na(cUpper) and (ta.crossunder(close, cUpper) or (high >= cUpper - tol and close < cUpper and close < open))
+buyMid  = showMid and not na(mLower) and (ta.crossover(close, mLower) or (low <= mLower + tol and close > mLower and close > open))
+sellMid = showMid and not na(mUpper) and (ta.crossunder(close, mUpper) or (high >= mUpper - tol and close < mUpper and close < open))
+buyBase = showBase and not na(bLower) and (ta.crossover(close, bLower) or (low <= bLower + tol and close > bLower and close > open))
+sellBase = showBase and not na(bUpper) and (ta.crossunder(close, bUpper) or (high >= bUpper - tol and close < bUpper and close < open))
+buyL  = (not na(support) and ta.crossover(close, support)) or (manual1 > 0 and ta.crossover(close, manual1)) or (manual2 > 0 and ta.crossover(close, manual2))
+sellL = (not na(resistance) and ta.crossunder(close, resistance)) or (manual1 > 0 and ta.crossunder(close, manual1)) or (manual2 > 0 and ta.crossunder(close, manual2))
+buySignal  = buyCur or buyMid or buyBase or buyL
+sellSignal = sellCur or sellMid or sellBase or sellL
+
+// ═══════ ВИЗУАЛИЗАЦИЯ ═══════
+plot(showCur ? cLower : na, "Cur Lower", color.orange, 2)
+plot(showCur ? cUpper : na, "Cur Upper", color.orange, 2)
+plot(showMid ? mLower : na, "Mid Lower", color.lime, 2)
+plot(showMid ? mUpper : na, "Mid Upper", color.lime, 2)
+plot(showBase ? bLower : na, "Base Lower", color.new(color.blue, 30), 2)
+plot(showBase ? bUpper : na, "Base Upper", color.new(color.blue, 30), 2)
+plot(showEMA ? emaLine : na, "EMA", color.gray, 2)
+plot(support, "Support", color.new(color.green, 40), 1, plot.style_linebr)
+plot(resistance, "Resistance", color.new(color.red, 40), 1, plot.style_linebr)
+plot(manual1 > 0 ? manual1 : na, "Level 1", color.blue, 1, plot.style_linebr)
+plot(manual2 > 0 ? manual2 : na, "Level 2", color.blue, 1, plot.style_linebr)
+
+plotshape(buySignal,  "BUY",  shape.labelup,   location.belowbar, color=color.green, text="BUY",  size=size.small)
+plotshape(sellSignal, "SELL", shape.labeldown, location.abovebar, color=color.red,   text="SELL", size=size.small)

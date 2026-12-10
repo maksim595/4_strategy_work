@@ -27,6 +27,29 @@ try {
         $path = $req.Url.LocalPath.TrimStart('/')
         if ([string]::IsNullOrEmpty($path)) { $path = $DefaultFile }
 
+        # Пункт 29: прокси на Yahoo Finance (same-origin для страницы, CORS не участвует)
+        if ($path -like 'yahoo/*') {
+            $target = 'https://query1.finance.yahoo.com/' + $path.Substring(6)
+            if ($req.Url.Query) { $target += $req.Url.Query }
+            try {
+                $wr = Invoke-WebRequest -UseBasicParsing -Uri $target -Headers @{ 'User-Agent' = 'Mozilla/5.0' } -TimeoutSec 30
+                $bytes = $wr.Content
+                if ($bytes -is [string]) { $bytes = [System.Text.Encoding]::UTF8.GetBytes($bytes) }
+                $res.ContentType = 'application/json; charset=utf-8'
+                $res.ContentLength64 = $bytes.Length
+                $res.OutputStream.Write($bytes, 0, $bytes.Length)
+                Write-Host "200 PROXY /$path"
+            } catch {
+                $res.StatusCode = 502
+                $msg = [System.Text.Encoding]::UTF8.GetBytes('502 Yahoo proxy error: ' + $_.Exception.Message)
+                $res.ContentLength64 = $msg.Length
+                $res.OutputStream.Write($msg, 0, $msg.Length)
+                Write-Host "502 PROXY /$path"
+            }
+            $res.Close()
+            continue
+        }
+
         $fullPath = Join-Path $rootPath $path
         if (Test-Path $fullPath -PathType Leaf) {
             $ext = [System.IO.Path]::GetExtension($fullPath).ToLower()

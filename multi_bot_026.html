@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Мультисигнальный бот v0.26 (UI 0.76-v5) + Stealth | lightweight-charts v5</title>
+    <title>Мультисигнальный бот v0.26 (UI 0.85-v5) + Stealth | lightweight-charts v5</title>
     <!-- ═══════ Полифилл ResizeObserver + devicePixelRatio для file:// на Android ═══════ -->
     <script>
     (function(){
@@ -228,6 +228,16 @@
         <div class="profile-row" style="margin-top:12px">
             <div class="profile-item">
                 <label>🔧 Инструмент:</label>
+                <select id="dataSourceSelect" style="width:110px;font-size:0.7rem;padding:4px 6px">
+                    <option value="binance" selected>Binance crypto</option>
+                    <option value="yahoo">Yahoo (акции+крипта)</option>
+                    <option value="bybit">Bybit crypto</option>
+                    <option value="kraken">Kraken crypto</option>
+                    <option value="coinbase">Coinbase crypto</option>
+                    <option value="finnhub">Finnhub (ключ)</option>
+                    <option value="twelve">Twelve Data (ключ)</option>
+                </select>
+                <input type="text" id="dsApiKey" placeholder="API-ключ" style="width:80px;display:none" title="Ключ для Finnhub / Twelve Data">
                 <input type="text" id="instrumentInput" value="ETHUSDT" style="width:90px">
                 <select id="timeframeSelect" style="width:70px;font-size:0.7rem;padding:4px 6px">
                     <option value="1m">1м</option><option value="3m">3м</option><option value="5m">5м</option>
@@ -389,6 +399,10 @@
             <button id="clearIndicatorBtn" class="danger" style="padding:8px 18px;font-size:0.8rem;min-width:auto">✕ Убрать</button>
         </div>
         <div id="pineInputsPanel" style="display:none;background:#fff;padding:12px;border-radius:16px;border:1px solid #d1fae5"></div>
+        <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap">
+            <button id="pinPineBtn" class="primary" style="padding:6px 14px;font-size:0.75rem;min-width:auto">📌 Закрепить каналы</button>
+            <button id="unpinPineBtn" class="warning" style="padding:6px 14px;font-size:0.75rem;min-width:auto">🗑 Сброс закреплённых</button>
+        </div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding-top:8px;border-top:1px solid #bbf7d0">
             <span style="font-size:0.8rem;font-weight:600;color:#166534">📉 Бэктест Pine → сделки:</span>
             <button id="pineBacktestBtn" class="primary" style="padding:8px 18px;font-size:0.8rem;min-width:auto">🚀 Запустить бэктест</button>
@@ -429,11 +443,11 @@ let lwcMarkersHandle = null;
 let pineVizHandle = null;
 
 const BOT_VERSION='0.26';
-const UI_VERSION='0.76-v5';   // Версия UI (альтернативная версия на LWC v5) — повышать при каждой правке; видна в title и стартовом логе
+const UI_VERSION='0.85-v5';   // Версия UI (альтернативная версия на LWC v5) — повышать при каждой правке; видна в title и стартовом логе
 const MAX_TRADES_COUNT=500,MAX_LOG_ENTRIES=2000,MAX_BARS_COUNT=1000,TRADES_CLEANUP_THRESHOLD=50,MAX_POSITIONS=10;
 let virtualBalance=10000,positions=[],tradesHistory=[],totalTradesCount=0,winTradesCount=0,lossTradesCount=0,netProfitSum=0;
 let riskConfig={value:1,unit:'percent'},tpConfig={value:2,unit:'percent'},slConfig={value:1,unit:'percent'};
-let holdBarsCount=null,fractalPeriod=5,userBackstep=2,invertSignal=false,noCandleCheck=false,selectedTimeframe="1h",botActive=false,currentInstrument='ETHUSDT';
+let holdBarsCount=null,fractalPeriod=5,userBackstep=2,invertSignal=false,noCandleCheck=false,selectedTimeframe="1h",botActive=false,currentInstrument='ETHUSDT',dataSource='binance';
 let trailingEnabled=true;   // ← НОВОЕ: глобальный переключатель трейлинга (классический SL при false)
 let multiModeConfig={mode:'off',multiplier:1};
 let strategyFlags={sameSideRisk:false,resetLossSeries:false,excludeOnlyOpposite:false,pineSignalsEnabled:false};
@@ -861,20 +875,64 @@ function stopBarTimer() {
     }
 }
 
-async function startPolling(tf,symbol){stopPolling();pollingConnected=true;if($('wsStatusBadge')){$('wsStatusBadge').innerHTML='📡 API: ✅ '+symbol;$('wsStatusBadge').className='real-badge'}addLog('📡 Загрузка баров: '+symbol+' '+tf);await loadHistoryBars();updateChartFromBars();updateFractalMarkers();startBarTimer(tf);if(lwcChart)lwcChart.timeScale().fitContent();pollingTimer=setInterval(function(){loadLastBar();if(positions.length>0){checkExitConditions()}},5000)}
+async function startPolling(tf,symbol){stopPolling();_pollFailStreak=0;pollingConnected=true;if($('wsStatusBadge')){$('wsStatusBadge').innerHTML='📡 API: ✅ '+symbol;$('wsStatusBadge').className='real-badge'}addLog('📡 Загрузка баров: '+symbol+' '+tf);await loadHistoryBars();updateChartFromBars();updateFractalMarkers();startBarTimer(tf);if(lwcChart)lwcChart.timeScale().fitContent();pollingTimer=setInterval(function(){loadLastBar();if(positions.length>0){checkExitConditions()}},5000)}
 function stopPolling(){if(pollingTimer){clearInterval(pollingTimer);pollingTimer=null}stopBarTimer();pollingConnected=false;if($('wsStatusBadge')){$('wsStatusBadge').innerHTML='📡 API: —';$('wsStatusBadge').className='real-badge'}}
-function loadLastBar(){var _sym=currentInstrument,_tf=selectedTimeframe;fetch('https://api.binance.com/api/v3/klines?symbol='+_sym+'&interval='+_tf+'&limit=2').then(function(r){return r.json()}).then(function(d){if(_sym!==currentInstrument||_tf!==selectedTimeframe)return;if(!d||d.length===0)return;var current=d[d.length-1];currentPrice=parseFloat(current[4]);if($('currentPriceVal'))$('currentPriceVal').innerText=currentPrice.toFixed(2);if(d.length<2)return;var lastClosed=d[d.length-2];var t=parseFloat(lastClosed[6]);if(t>lastBarAddedTime){var isDuplicate=realTimeBars.some(function(b){return b.timestamp===t});if(!isDuplicate){lastBarAddedTime=t;var newBar={open:parseFloat(lastClosed[1]),high:parseFloat(lastClosed[2]),low:parseFloat(lastClosed[3]),close:parseFloat(lastClosed[4]),volume:parseFloat(lastClosed[5]),timestamp:t,index:realTimeBars.length};realTimeBars.push(newBar);if(realTimeBars.length>MAX_BARS_COUNT)realTimeBars.splice(0,TRADES_CLEANUP_THRESHOLD);processStrategyOnNewBar(realTimeBars.length-1,t);updateChartFromBars();_refreshVolumeData();
-// ── Правка 21.2: авто-перерисовка Pine-индикатора (не чаще раза в 30 сек) ──
-if (window.__pineCurrentSource && typeof window.loadPineScript === 'function') {
-    var _now = Date.now();
-    if (!window.__lastPineAutoRefresh || (_now - window.__lastPineAutoRefresh) > 30000) {
-        window.__lastPineAutoRefresh = _now;
-        // Авто-перерисовка БЕЗ лога
-        window.__pineLogEnabled = false;
-        try { window.loadPineScript(window.__pineCurrentSource, window.__pineCurrentInputs || {}).catch(function(){}); } catch(e) {}
+// пункт 34.3: backoff polling — 3 подряд ошибки → опрос 60 сек, успех → 5 сек
+var _pollFailStreak=0;
+function _setPollInterval(ms){
+    if(pollingTimer){
+        clearInterval(pollingTimer);
+        pollingTimer=setInterval(function(){loadLastBar();if(positions.length>0){checkExitConditions();}},ms);
     }
 }
-}}}).catch(function(e){addLog('⚠️ Ошибка API: '+e.message,'error')})}
+function _pollSuccess(){
+    if(_pollFailStreak>0){
+        if(_pollFailStreak>=3)addLog('✅ Источник ответил — опрос снова каждые 5 сек','info');
+        _pollFailStreak=0;
+        _setPollInterval(5000);
+    }
+}
+function _pollFail(msg){
+    _pollFailStreak++;
+    if(_pollFailStreak===3){
+        addLog('⚠️ Источник молчит 3 раза подряд — опрос замедлен до 60 сек (без спама запросов)','warning');
+        _setPollInterval(60000);
+    }
+    addLog(msg,'error');
+}
+function loadLastBar(){
+    var _sym=currentInstrument,_tf=selectedTimeframe;
+    var _pineRefresh=function(){
+        // ── Правка 21.2: авто-перерисовка Pine-индикатора (не чаще раза в 30 сек) ──
+        if (window.__pineCurrentSource && typeof window.loadPineScript === 'function') {
+            var _now = Date.now();
+            if (!window.__lastPineAutoRefresh || (_now - window.__lastPineAutoRefresh) > 30000) {
+                window.__lastPineAutoRefresh = _now;
+                // Авто-перерисовка БЕЗ лога
+                window.__pineLogEnabled = false;
+                try { window.loadPineScript(window.__pineCurrentSource, window.__pineCurrentInputs || {}).catch(function(){}); } catch(e) {}
+            }
+        }
+    };
+    var _apply=function(d,parse){
+        if(_sym!==currentInstrument||_tf!==selectedTimeframe)return;
+        if(!d||d.length===0)return;
+        var current=parse(d[d.length-1]);currentPrice=current.close;
+        if($('currentPriceVal'))$('currentPriceVal').innerText=currentPrice.toFixed(2);
+        if(d.length<2)return;
+        var lastClosed=parse(d[d.length-2]);var t=lastClosed.timestamp;
+        if(t>lastBarAddedTime){var isDuplicate=realTimeBars.some(function(b){return b.timestamp===t});if(!isDuplicate){lastBarAddedTime=t;var newBar={open:lastClosed.open,high:lastClosed.high,low:lastClosed.low,close:lastClosed.close,volume:lastClosed.volume,timestamp:t,index:realTimeBars.length};realTimeBars.push(newBar);if(realTimeBars.length>MAX_BARS_COUNT)realTimeBars.splice(0,TRADES_CLEANUP_THRESHOLD);processStrategyOnNewBar(realTimeBars.length-1,t);updateChartFromBars();_refreshVolumeData();}}
+        _pineRefresh();
+        _pollSuccess();
+    };
+    if(dataSource!=='binance'){
+        _fetchBarsAny(_sym,_tf,'last').then(function(any){_apply(any.bars,function(b){return b;});}).catch(function(e){_pollFail('⚠️ Polling '+dataSource+': '+e.message);});
+        return;
+    }
+    fetch('https://api.binance.com/api/v3/klines?symbol='+_sym+'&interval='+_tf+'&limit=2').then(function(r){return r.json()}).then(function(d){
+        _apply(d,function(k){return {open:parseFloat(k[1]),high:parseFloat(k[2]),low:parseFloat(k[3]),close:parseFloat(k[4]),volume:parseFloat(k[5]),timestamp:parseFloat(k[6])};});
+    }).catch(function(e){_pollFail('⚠️ Ошибка API: '+e.message);});
+}
 
 // ===== ЧАСТЬ 1: LIGHTWEIGHT-CHARTS INIT =====
 function initLightweightChart(){
@@ -1019,7 +1077,7 @@ async function loadPineScript(pineSource, inputs) {
     if (chartBars.length < 10) { addLog('⚠️ Недостаточно данных (chartBars=' + chartBars.length + ')', 'pine'); return; }
     
     var result;
-    try { result = ResinBridge.transpile(pineSource); } catch(e) { addLog('❌ Ошибка компиляции: ' + e.message, 'pine'); return; }
+    try { result = ResinBridge.transpile(_pineSourceWithInputs(pineSource, inputs)); } catch(e) { addLog('❌ Ошибка компиляции: ' + e.message, 'pine'); return; }
     if (!result.ok) { addLog('❌ Pine не скомпилирован: ' + (result.errors || []).join('; '), 'pine'); return; }
     
     var barsObj = {
@@ -1041,9 +1099,12 @@ async function loadPineScript(pineSource, inputs) {
     try {
         // 🆕 Передаём inputs (если есть) — ключи title для рантайма Resin
         var opts = inputs ? { inputs: _pineInputsByTitle(pineSource, inputs) } : {};
+        opts.inputs = opts.inputs || {};
+        opts.inputs['__Anchors'] = true;   // пункт 23: служебные якоря для выпрямления каналов
         var runResult = ResinBridge.run(result, barsObj, opts);
         var viz = runResult.viz || runResult;
-        
+        viz = _straightenChannels(viz, barsObj);
+
         // ═══════ ПАТЧ 3: КЭШ RUNRESULT ═══════
         window.__pineLastRun = { n: chartBars.length, res: runResult };
         
@@ -1094,6 +1155,32 @@ window.CLR = function() {
     return true;
 };
 
+// ===== Пункт 19: закрепление каналов (статический снимок на момент закрепления) =====
+window.__pinnedSeries = [];
+window.pinPineChannels = function() {
+    if (!lwcChart) { addLog('⚠️ График не инициализирован', 'error'); return; }
+    var live = [];
+    try {
+        lwcChart.panes().forEach(function(p) {
+            p.getSeries().forEach(function(s) { if (s !== lwcCandleSeries && !s.__pinned) live.push(s); });
+        });
+    } catch(e) {
+        (window.__pineSeries || []).forEach(function(s) { if (s && !s.__pinned) live.push(s); });
+    }
+    if (live.length === 0) { addLog('ℹ️ Нечего закреплять — нет Pine-оверлея', 'info'); return; }
+    live.forEach(function(s) { s.__pinned = true; window.__pinnedSeries.push(s); });
+    pineVizHandle = null;  // снимок отвязан от handle — следующие запуски его не стирают
+    addLog('📌 Закреплено линий: ' + live.length + ' (снимок ТФ ' + selectedTimeframe + ')', 'pine');
+};
+window.unpinPineChannels = function(silent) {
+    var n = (window.__pinnedSeries || []).length;
+    (window.__pinnedSeries || []).forEach(function(s) { try { lwcChart.removeSeries(s); } catch(e) {} });
+    window.__pinnedSeries = [];
+    if (!silent && n > 0) addLog('🗑 Закреплённые каналы сброшены (' + n + ')', 'pine');
+};
+document.getElementById('pinPineBtn')?.addEventListener('click', function() { window.pinPineChannels(); });
+document.getElementById('unpinPineBtn')?.addEventListener('click', function() { window.unpinPineChannels(false); });
+
 // ===== ПУНКТ 10: Очистка графика =====
 window.cleanChart = function() {
     if (typeof lwcMarkersHandle !== 'undefined' && lwcMarkersHandle && typeof lwcMarkersHandle.setMarkers === 'function') {
@@ -1116,7 +1203,7 @@ window.cleanChart = function() {
             for (var pi = panes.length - 1; pi >= 0; pi--) {
                 var series = panes[pi].getSeries();
                 for (var si = series.length - 1; si >= 0; si--) {
-                    if (series[si] === lwcCandleSeries) continue;
+                    if (series[si] === lwcCandleSeries || series[si].__pinned) continue;
                     try { lwcChart.removeSeries(series[si]); } catch(e) {}
                 }
                 if (pi > 0 && panes[pi].getSeries().length === 0) {
@@ -1514,8 +1601,8 @@ function loadProfile(file) {
             // ── 7.1 Пути папок из профиля ──
             if (p.folders) {
                 if (p.folders.indicators) {
-                    DEFAULT_INDICATORS_FOLDER = p.folders.indicators;
-                    try { localStorage.setItem('default_indicators_folder', p.folders.indicators); } catch(e) {}
+                    DEFAULT_INDICATORS_FOLDER = _normalizePinePath(p.folders.indicators);
+                    try { localStorage.setItem('default_indicators_folder', DEFAULT_INDICATORS_FOLDER); } catch(e) {}
                 }
                 if (p.folders.scripts) {
                     DEFAULT_SCRIPT_FOLDER = p.folders.scripts;
@@ -1701,41 +1788,284 @@ if (tsp) {
 }
 if(log)addLog('Настройки: риск '+riskConfig.value+riskConfig.unit+', TP '+(tpConfig.value||'—')+tpConfig.unit+', SL '+(slConfig.value||'—')+slConfig.unit+', трейлинг '+(trailingEnabled?'ВКЛ':'ВЫКЛ')+', таймер '+(holdBarsCount||'не уст.')+'б, L='+fractalPeriod+', backstep='+userBackstep,'settings')}
 var _historyRequestId = 0;
+// ========== Пункт 29: источник US Stocks (Yahoo v8 chart через локальный прокси) ==========
+function _tfMs(tf) {
+    var m = { '1m': 1, '3m': 3, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240, '6h': 360, '12h': 720, '1d': 1440, '3d': 4320, '1w': 10080, '1M': 43200 };
+    return (m[tf] || 60) * 60000;
+}
+function _yahooNative(tf) {
+    switch (tf) {
+        case '1m': return { yi: '1m', range: '5d', agg: 0 };
+        case '3m': return { yi: '1m', range: '5d', agg: 3 };
+        case '5m': return { yi: '5m', range: '1mo', agg: 0 };
+        case '15m': return { yi: '15m', range: '1mo', agg: 0 };
+        case '30m': return { yi: '30m', range: '3mo', agg: 0 };
+        case '1h': return { yi: '60m', range: '2y', agg: 0 };
+        case '2h': return { yi: '60m', range: '2y', agg: 120 };
+        case '4h': return { yi: '60m', range: '2y', agg: 240 };
+        case '6h': return { yi: '60m', range: '2y', agg: 360 };
+        case '12h': return { yi: '60m', range: '2y', agg: 720 };
+        // range=max у Yahoo отдаёт разреженные сэмплы — для плотной истории 10y
+        case '1d': return { yi: '1d', range: '10y', agg: 0 };
+        case '3d': return { yi: '1d', range: '10y', agg: 4320 };
+        case '1w': return { yi: '1wk', range: '10y', agg: 0 };
+        case '1M': return { yi: '1mo', range: '10y', agg: 0 };
+        default: return { yi: '60m', range: '2y', agg: 0 };
+    }
+}
+function _yahooUrl(sym, yi, range) {
+    var q = '/v8/finance/chart/' + encodeURIComponent(sym) + '?interval=' + yi + '&range=' + range;
+    if (location.protocol === 'http:' || location.protocol === 'https:') return '/yahoo' + q;
+    return 'https://query1.finance.yahoo.com' + q;
+}
+function _aggBars(bars, aggMin, tf) {
+    if (!aggMin) return bars;
+    var out = [], cur = null, key = null;
+    function bucket(ts) {
+        if (tf === '1w') return Math.floor((ts + 3 * 86400000) / (7 * 86400000));
+        if (tf === '1M') { var d = new Date(ts); return d.getUTCFullYear() * 12 + d.getUTCMonth(); }
+        return Math.floor(ts / (aggMin * 60000));
+    }
+    bars.forEach(function(b) {
+        var k = bucket(b.timestamp);
+        if (k !== key) { if (cur) out.push(cur); key = k; cur = { open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume, timestamp: b.timestamp, index: 0 }; }
+        else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume; }
+    });
+    if (cur) out.push(cur);
+    var ms = aggMin * 60000;
+    out.forEach(function(b, i) { b.timestamp = b.timestamp + ms - 1; b.index = i; });
+    return out;
+}
+async function _yahooBars(sym, tf, mode) {
+    var m = _yahooNative(tf);
+    var range = mode === 'last' ? (m.yi === '1mo' ? '1y' : m.yi === '1wk' ? '1mo' : m.yi === '1d' ? '5d' : '1d') : m.range;
+    var r = await fetch(_yahooUrl(sym, m.yi, range));
+    if (!r.ok) throw new Error('Yahoo HTTP ' + r.status);
+    var j = await r.json();
+    var res = j && j.chart && j.chart.result && j.chart.result[0];
+    if (!res || !res.timestamp) throw new Error('Yahoo: пустой ответ');
+    var q = res.indicators.quote[0];
+    var bars = [];
+    for (var i = 0; i < res.timestamp.length; i++) {
+        if (q.close[i] == null || q.open[i] == null) continue;
+        bars.push({ open: q.open[i], high: q.high[i], low: q.low[i], close: q.close[i], volume: q.volume[i] || 0, timestamp: res.timestamp[i] * 1000, index: bars.length });
+    }
+    if (!m.agg) bars.forEach(function(b) { b.timestamp += _tfMs(tf) - 1; });
+    bars = _aggBars(bars, m.agg, tf);
+    if (mode === 'last') return bars.slice(-2);
+    if (bars.length > MAX_BARS_COUNT) bars.splice(0, bars.length - MAX_BARS_COUNT);
+    bars.forEach(function(b, i) { b.index = i; });
+    return bars;
+}
+
+// ========== Пункт 33: мульти-источники данных (маппинг символов + fallback) ==========
+function _isCryptoSym(sym) { return /USDT$|USDC$|-USD$|\/USD$|USD$/.test(sym); }
+function _mapSymbol(sym, src) {
+    // пункт 34: снимаем ЛЮБОЙ крипто-суффикс перед добавлением суффикса источника,
+    // иначе готовые форматы (ETH-USD/ETHUSD/ETH/USD) ломались двойным суффиксом → 404
+    var crypto = _isCryptoSym(sym);
+    if (!crypto) return sym; // акции/ETF передаются как есть
+    var base = sym.replace(/USDT$|USDC$/, '').replace(/-USD$|\/USD$|USD$/, '');
+    if (src === 'yahoo' || src === 'coinbase') return base + '-USD';
+    if (src === 'kraken') return base + 'USD';
+    if (src === 'twelve') return base + '/USD';
+    return base + 'USDT'; // bybit / binance
+}
+function _srcNativeMin(src, tf) {
+    var K = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440, '1w': 10080 };
+    var C = { '1m': 1, '5m': 5, '15m': 15, '1h': 60, '6h': 360, '1d': 1440 };
+    var B = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240, '6h': 360, '12h': 720, '1d': 1440, '1w': 10080, '1M': 43200 };
+    var F = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '1d': 1440, '1w': 10080, '1M': 43200 };
+    var T = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440, '1w': 10080, '1M': 43200 };
+    var m = src === 'kraken' ? K : src === 'coinbase' ? C : src === 'bybit' ? B : src === 'finnhub' ? F : src === 'twelve' ? T : null;
+    if (!m) return null;
+    return m[tf] !== undefined ? m[tf] : null;
+}
+function _srcAggBase(src, tf) {
+    // ближайший нативный ТФ младше запрошенного (для агрегации)
+    var order = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '6h', '12h', '1d', '3d', '1w', '1M'];
+    var want = _tfMs(tf);
+    var best = null;
+    for (var i = 0; i < order.length; i++) {
+        var nm = _srcNativeMin(src, order[i]);
+        if (nm !== null && nm * 60000 <= want && (best === null || nm > best.nm)) best = { tf: order[i], nm: nm };
+    }
+    return best;
+}
+function _finishBars(bars, src, tf, mode) {
+    var nm = _srcNativeMin(src, tf);
+    var agg = 0;
+    if (nm === null) { var b = _srcAggBase(src, tf); nm = b ? b.nm : 60; agg = b ? _tfMs(tf) / 60000 : 0; }
+    bars = bars.map(function(r) { return { open: r.o !== undefined ? r.o : r.open, high: r.h !== undefined ? r.h : r.high, low: r.l !== undefined ? r.l : r.low, close: r.c !== undefined ? r.c : r.close, volume: r.v !== undefined ? r.v : r.volume, timestamp: (r.t !== undefined ? r.t : r.timestamp) + nm * 60000 - 1, index: 0 }; });
+    if (agg) bars = _aggBars(bars, agg, tf);
+    bars.sort(function(a, b) { return a.timestamp - b.timestamp; });
+    if (mode === 'last') return bars.slice(-2);
+    if (bars.length > MAX_BARS_COUNT) bars.splice(0, bars.length - MAX_BARS_COUNT);
+    bars.forEach(function(b, i) { b.index = i; });
+    return bars;
+}
+async function _krakenBars(sym, tf, mode) {
+    var nm = _srcNativeMin('kraken', tf); var base = null;
+    if (nm === null) { base = _srcAggBase('kraken', tf); nm = base.nm; }
+    var pair = _mapSymbol(sym, 'kraken');
+    var out = [];
+    var since = 0;
+    for (var page = 0; page < 2; page++) {
+        var url = 'https://api.kraken.com/0/public/OHLC?pair=' + encodeURIComponent(pair) + '&interval=' + nm + (since ? '&since=' + since : '');
+        var r = await fetch(url); if (!r.ok) throw new Error('Kraken HTTP ' + r.status);
+        var j = await r.json();
+        if (j.error && j.error.length) throw new Error('Kraken: ' + j.error.join(','));
+        var key = Object.keys(j.result).filter(function(k) { return k !== 'last'; })[0];
+        var rows = j.result[key] || [];
+        if (!rows.length) break;
+        out = rows.map(function(x) { return { t: x[0] * 1000, o: +x[1], h: +x[2], l: +x[3], c: +x[4], v: +x[6] }; }).concat(out);
+        since = rows[0][0] - nm * 60 * 720;
+        if (mode === 'last' || out.length >= MAX_BARS_COUNT) break;
+    }
+    return _finishBars(out, 'kraken', tf, mode);
+}
+async function _coinbaseBars(sym, tf, mode) {
+    var nm = _srcNativeMin('coinbase', tf); var base = null;
+    if (nm === null) { base = _srcAggBase('coinbase', tf); nm = base.nm; }
+    var g = nm * 60;
+    var prod = _mapSymbol(sym, 'coinbase');
+    var out = [];
+    var end = Math.floor(Date.now() / 1000);
+    var pages = mode === 'last' ? 1 : 4;
+    for (var page = 0; page < pages; page++) {
+        var start = end - 300 * g;
+        var url = 'https://api.exchange.coinbase.com/products/' + encodeURIComponent(prod) + '/candles?granularity=' + g + '&start=' + new Date(start * 1000).toISOString() + '&end=' + new Date(end * 1000).toISOString();
+        var r = await fetch(url); if (!r.ok) throw new Error('Coinbase HTTP ' + r.status);
+        var rows = await r.json();
+        if (!Array.isArray(rows) || !rows.length) break;
+        out = rows.map(function(x) { return { t: x[0] * 1000, o: +x[3], h: +x[2], l: +x[1], c: +x[4], v: +x[5] }; }).concat(out);
+        end = start;
+        if (out.length >= MAX_BARS_COUNT) break;
+    }
+    return _finishBars(out, 'coinbase', tf, mode);
+}
+async function _bybitBars(sym, tf, mode) {
+    var nm = _srcNativeMin('bybit', tf); var base = null;
+    if (nm === null) { base = _srcAggBase('bybit', tf); nm = base.nm; }
+    var iv = { 1: '1', 5: '5', 15: '15', 30: '30', 60: '60', 120: '120', 240: '240', 360: '360', 720: '720', 1440: 'D', 10080: 'W', 43200: 'M' }[nm];
+    var url = 'https://api.bybit.com/v5/market/kline?category=spot&symbol=' + encodeURIComponent(_mapSymbol(sym, 'bybit')) + '&interval=' + iv + '&limit=' + (mode === 'last' ? 2 : 1000);
+    var r = await fetch(url); if (!r.ok) throw new Error('Bybit HTTP ' + r.status);
+    var j = await r.json();
+    if (j.retCode !== 0) throw new Error('Bybit: ' + j.retMsg);
+    var rows = (j.result && j.result.list) || [];
+    var out = rows.map(function(x) { return { t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], v: +x[5] }; });
+    return _finishBars(out, 'bybit', tf, mode);
+}
+async function _finnhubBars(sym, tf, mode) {
+    var key = localStorage.getItem('ds_api_key') || '';
+    if (!key) throw new Error('Finnhub: нужен API-ключ (поле ключа в панели)');
+    var nm = _srcNativeMin('finnhub', tf); var base = null;
+    if (nm === null) { base = _srcAggBase('finnhub', tf); nm = base.nm; }
+    var res = { 1: '1', 5: '5', 15: '15', 30: '30', 60: '60', 1440: 'D', 10080: 'W', 43200: 'M' }[nm];
+    var to = Math.floor(Date.now() / 1000);
+    var from = to - (mode === 'last' ? 3 : 1000) * nm * 60;
+    var url = 'https://finnhub.io/api/v1/stock/candle?symbol=' + encodeURIComponent(sym) + '&resolution=' + res + '&from=' + from + '&to=' + to + '&token=' + encodeURIComponent(key);
+    var r = await fetch(url); if (!r.ok) throw new Error('Finnhub HTTP ' + r.status);
+    var j = await r.json();
+    if (j.s !== 'ok' || !j.t) throw new Error('Finnhub: нет данных по ' + sym);
+    var out = j.t.map(function(t, i) { return { t: t * 1000, o: j.o[i], h: j.h[i], l: j.l[i], c: j.c[i], v: j.v[i] }; });
+    return _finishBars(out, 'finnhub', tf, mode);
+}
+async function _twelveBars(sym, tf, mode) {
+    var key = localStorage.getItem('ds_api_key') || '';
+    if (!key) throw new Error('Twelve Data: нужен API-ключ (поле ключа в панели)');
+    var nm = _srcNativeMin('twelve', tf); var base = null;
+    if (nm === null) { base = _srcAggBase('twelve', tf); nm = base.nm; }
+    var iv = { 1: '1min', 5: '5min', 15: '15min', 30: '30min', 60: '1h', 240: '4h', 1440: '1day', 10080: '1week', 43200: '1month' }[nm];
+    var url = 'https://api.twelvedata.com/time_series?symbol=' + encodeURIComponent(_mapSymbol(sym, 'twelve')) + '&interval=' + iv + '&outputsize=' + (mode === 'last' ? 2 : 1000) + '&apikey=' + encodeURIComponent(key);
+    var r = await fetch(url); if (!r.ok) throw new Error('Twelve HTTP ' + r.status);
+    var j = await r.json();
+    if (j.status === 'error' || !j.values) throw new Error('Twelve: ' + (j.message || 'нет данных'));
+    var out = j.values.map(function(x) { return { t: Date.parse(x.datetime + 'Z'), o: +x.open, h: +x.high, l: +x.low, c: +x.close, v: +x.volume || 0 }; });
+    return _finishBars(out, 'twelve', tf, mode);
+}
+async function _fetchBarsAny(sym, tf, mode) {
+    var crypto = _isCryptoSym(sym);
+    var chain = crypto ? [dataSource, 'yahoo', 'bybit', 'kraken', 'coinbase', 'binance'] : [dataSource, 'yahoo', 'finnhub', 'twelve'];
+    chain = chain.filter(function(s, i) { return chain.indexOf(s) === i; });
+    var lastErr = null;
+    for (var i = 0; i < chain.length; i++) {
+        var src = chain[i];
+        if ((src === 'finnhub' || src === 'twelve') && !localStorage.getItem('ds_api_key')) continue;
+        if (src === 'binance' && !crypto) continue;
+        if (!crypto && (src === 'kraken' || src === 'coinbase' || src === 'bybit')) continue;
+        try {
+            var bars;
+            if (src === 'yahoo') bars = await _yahooBars(_mapSymbol(sym, 'yahoo'), tf, mode);
+            else if (src === 'kraken') bars = await _krakenBars(sym, tf, mode);
+            else if (src === 'coinbase') bars = await _coinbaseBars(sym, tf, mode);
+            else if (src === 'bybit') bars = await _bybitBars(sym, tf, mode);
+            else if (src === 'finnhub') bars = await _finnhubBars(sym, tf, mode);
+            else if (src === 'twelve') bars = await _twelveBars(sym, tf, mode);
+            else bars = await _binanceBars(sym, tf, mode);
+            if (bars && bars.length) return { bars: bars, source: src };
+            lastErr = new Error(src + ': пустой ответ');
+        } catch (e) { lastErr = e; }
+    }
+    throw new Error('Символ ' + sym + ' не получен ни одним источником (' + (lastErr ? lastErr.message : 'нет источников') + '). Проверьте формат: Binance ETHUSDT, Yahoo ETH-USD/AAPL. Для крипты на Yahoo используйте ETH-USD (голый ETH = ETF-фонд, не Ethereum)');
+}
+async function _binanceBars(sym, tf, mode) {
+    var r = await fetch('https://api.binance.com/api/v3/klines?symbol=' + sym + '&interval=' + tf + '&limit=' + (mode === 'last' ? 2 : 1000));
+    if (!r.ok) throw new Error('Binance HTTP ' + r.status);
+    var d = await r.json();
+    if (!Array.isArray(d) || !d.length) throw new Error('Binance: пустой ответ');
+    var bars = d.map(function(k) { return { open: parseFloat(k[1]), high: parseFloat(k[2]), low: parseFloat(k[3]), close: parseFloat(k[4]), volume: parseFloat(k[5]), timestamp: k[6] || k[0], index: 0 }; });
+    bars.sort(function(a, b) { return a.timestamp - b.timestamp; });
+    if (mode === 'last') return bars.slice(-2);
+    if (bars.length > MAX_BARS_COUNT) bars.splice(0, bars.length - MAX_BARS_COUNT);
+    bars.forEach(function(b, i) { b.index = i; });
+    return bars;
+}
+
 async function loadHistoryBars(_attempt){
     _attempt = _attempt || 1;
     var reqId = ++_historyRequestId;
     var sym = currentInstrument, tf = selectedTimeframe;
     try {
-        var r = await fetch('https://api.binance.com/api/v3/klines?symbol='+sym+'&interval='+tf+'&limit=1000');
-        if (reqId !== _historyRequestId || sym !== currentInstrument || tf !== selectedTimeframe) return;
-        if (!r.ok) {
-            addLog('⚠️ Binance API: ошибка ' + r.status, 'error');
-            return;
-        }
-        var d = await r.json();
-        if (reqId !== _historyRequestId || sym !== currentInstrument || tf !== selectedTimeframe) return;
-        if (!Array.isArray(d) || d.length === 0) {
-            addLog('⚠️ Binance API: пустой ответ', 'error');
-            return;
-        }
-
         var bars = [];
-        d.forEach(function(k) {
-            var bt = k[6] || k[0];
-            bars.push({
-                open: parseFloat(k[1]),
-                high: parseFloat(k[2]),
-                low: parseFloat(k[3]),
-                close: parseFloat(k[4]),
-                volume: parseFloat(k[5]),
-                timestamp: bt,
-                index: bars.length
+        var servedBy = dataSource;
+        if (dataSource !== 'binance') {
+            var any = await _fetchBarsAny(sym, tf, 'history');
+            bars = any.bars; servedBy = any.source;
+        } else {
+            var r = await fetch('https://api.binance.com/api/v3/klines?symbol='+sym+'&interval='+tf+'&limit=1000');
+            if (reqId !== _historyRequestId || sym !== currentInstrument || tf !== selectedTimeframe) return;
+            if (!r.ok) {
+                addLog('⚠️ Binance API: ошибка ' + r.status, 'error');
+                return;
+            }
+            var d = await r.json();
+            if (reqId !== _historyRequestId || sym !== currentInstrument || tf !== selectedTimeframe) return;
+            if (!Array.isArray(d) || d.length === 0) {
+                addLog('⚠️ Binance API: пустой ответ', 'error');
+                return;
+            }
+            d.forEach(function(k) {
+                var bt = k[6] || k[0];
+                bars.push({
+                    open: parseFloat(k[1]),
+                    high: parseFloat(k[2]),
+                    low: parseFloat(k[3]),
+                    close: parseFloat(k[4]),
+                    volume: parseFloat(k[5]),
+                    timestamp: bt,
+                    index: bars.length
+                });
             });
-        });
-
-        bars.sort(function(a,b) { return a.timestamp - b.timestamp; });
-        if (bars.length > MAX_BARS_COUNT) bars.splice(0, bars.length - MAX_BARS_COUNT);
-        bars.forEach(function(b,i) { b.index = i; });
+            bars.sort(function(a,b) { return a.timestamp - b.timestamp; });
+            if (bars.length > MAX_BARS_COUNT) bars.splice(0, bars.length - MAX_BARS_COUNT);
+            bars.forEach(function(b,i) { b.index = i; });
+        }
+        if (reqId !== _historyRequestId || sym !== currentInstrument || tf !== selectedTimeframe) return;
+        if (!bars || bars.length === 0) {
+            addLog('⚠️ ' + (dataSource === 'yahoo' ? 'Yahoo' : 'Binance') + ': пустой ответ', 'error');
+            return;
+        }
 
         // ═══════ ПРОВЕРКА ДОСТАТОЧНОСТИ ДАННЫХ (до 3 попыток, пауза 500 мс) ═══════
         if (bars.length < 100 && _attempt < 3) {
@@ -1750,9 +2080,9 @@ async function loadHistoryBars(_attempt){
         currentPrice = realTimeBars[realTimeBars.length - 1].close;
         lastBarAddedTime = realTimeBars[realTimeBars.length - 1].timestamp;
 
-        addLog('✅ Загружено ' + realTimeBars.length + ' баров (' + tf + ')', 'info');
+        addLog('✅ Загружено ' + realTimeBars.length + ' баров (' + tf + ', ' + servedBy + ')', 'info');
     } catch(e) {
-        addLog('❌ Ошибка загрузки истории: ' + e.message, 'error');
+        addLog('❌ Ошибка загрузки истории: ' + e.message + (dataSource === 'yahoo' && location.protocol === 'file:' ? ' — для Yahoo нужен локальный сервер (bot_start.bat)' : ''), 'error');
     }
 }
 
@@ -1927,13 +2257,15 @@ document.getElementById('clearTradesBtn')?.addEventListener('click', function() 
 $('resetAccountBtn')?.addEventListener('click', _resetAccountInternal);
 $('changeInstrumentBtn')?.addEventListener('click',async function(){
     var ns=$('instrumentInput')?.value.toUpperCase().replace('/','')||'ETHUSDT';
+    if(dataSource==='yahoo'){ns=ns.replace(/[^A-Z.\-]/g,'');if(!ns)ns='AAPL';}
     var tf=$('timeframeSelect')?.value||'1h';
     var changed=(ns!==currentInstrument||tf!==selectedTimeframe);
+    if(ns!==currentInstrument&&window.unpinPineChannels)window.unpinPineChannels(true);
     stopPolling();
     if(changed&&positions.length>0)closeAllPositions(currentPrice||0,'Смена');
     currentInstrument=ns;
     selectedTimeframe=tf;
-    if($('instrumentDisplay'))$('instrumentDisplay').textContent=ns.replace('USDT','/USDT');
+    if($('instrumentDisplay'))$('instrumentDisplay').textContent=(dataSource==='yahoo'?ns:ns.replace('USDT','/USDT'));
     if($('currentTFDisplay'))$('currentTFDisplay').innerText=tf;
     lastProcessedCandleTime=null;
     lastBarAddedTime=0;
@@ -1948,6 +2280,29 @@ $('changeInstrumentBtn')?.addEventListener('click',async function(){
     if(!changed&&typeof window.refreshChart==='function'){setTimeout(function(){window.refreshChart();},500);}
 });
 $('instrumentInput')?.addEventListener('keypress',function(e){if(e.key==='Enter'){e.preventDefault();$('changeInstrumentBtn')?.click()}});
+$('dataSourceSelect')?.addEventListener('change',function(){
+    dataSource=this.value;
+    var keyField=$('dsApiKey');
+    if(keyField)keyField.style.display=(dataSource==='finnhub'||dataSource==='twelve')?'':'none';
+    var cryptoSrc=(dataSource==='binance'||dataSource==='bybit'||dataSource==='kraken'||dataSource==='coinbase');
+    if(cryptoSrc){
+        if(!/USDT$|USDC$/.test($('instrumentInput').value))$('instrumentInput').value='ETHUSDT';
+    }else if(dataSource==='yahoo'){
+        if(/USDT$/.test($('instrumentInput').value))$('instrumentInput').value='AAPL';
+    }
+    addLog('📡 Источник: '+dataSource+(dataSource==='yahoo'?' — история через локальный прокси (bot_start.bat)':''),'info');
+    $('changeInstrumentBtn')?.click();
+});
+$('dsApiKey')?.addEventListener('change',function(){
+    try{localStorage.setItem('ds_api_key',this.value.trim());}catch(e){}
+    addLog('🔑 API-ключ источника сохранён','settings');
+});
+(function(){
+    try{
+        var k=localStorage.getItem('ds_api_key');
+        if(k&&$('dsApiKey'))$('dsApiKey').value=k;
+    }catch(e){}
+})();
 $('testTgBtn')?.addEventListener('click',testTelegramNotification);
 $('backstepSlider')?.addEventListener('input',function(){userBackstep=parseInt(this.value);$('backstepValue').textContent=userBackstep;var s='';if(userBackstep===0)s='Мгновенный анализ';else if(userBackstep<=2)s=userBackstep+' бара подтверждения';else s=userBackstep+' баров подтверждения';$('backstepStatus').textContent=s});
 $('backstepSlider')?.addEventListener('change',function(){userBackstep=parseInt(this.value);$('backstepValue').textContent=userBackstep;var s='';if(userBackstep===0)s='Мгновенный анализ';else if(userBackstep<=2)s=userBackstep+' бара подтверждения';else s=userBackstep+' баров подтверждения';$('backstepStatus').textContent=s;addLog('Backstep='+userBackstep,'settings')});
@@ -3111,6 +3466,7 @@ window.scanStealthBv8 = async function(opts) {
 window.scanSwitchToSymbol = function(symbol) {
     if (!symbol) return Promise.resolve(false);
     var sym = symbol.toUpperCase().replace('/', '');
+    if(sym!==currentInstrument&&window.unpinPineChannels)window.unpinPineChannels(true);
     addLog('🔀 Переключение на ' + sym, 'info');
     var inp = document.getElementById('instrumentInput');
     var btn = document.getElementById('changeInstrumentBtn');
@@ -3501,14 +3857,35 @@ window.__pineLastViz = null;
 var DEFAULT_INDICATORS_FOLDER = 'indicators/';
 var DEFAULT_SCRIPT_FOLDER = 'strategy/';
 
+// Пункт 31: нормализация путей индикаторов/скриптов под текущий origin.
+// Сохранённые пути прежних сессий могут указывать на чужой порт или file:// —
+// такой fetch падает с "Failed to fetch"; приводим к относительному пути текущего сервера.
+function _normalizePinePath(p) {
+    if (!p || p.indexOf('builtin:') === 0 || p.indexOf('dirdata:') === 0) return p;
+    if (/^https?:\/\//i.test(p)) {
+        try {
+            var u = new URL(p, location.href);
+            if (u.origin !== location.origin) {
+                try { return decodeURIComponent(u.pathname).replace(/^\//, ''); } catch (e2) { return u.pathname.replace(/^\//, ''); }
+            }
+        } catch (e) {}
+        return p;
+    }
+    if (/^file:/i.test(p)) {
+        if (/\/$/.test(p)) return 'indicators/';
+        return DEFAULT_INDICATORS_FOLDER + p.split(/[\/\\]/).pop();
+    }
+    return p;
+}
+
 // Восстановить из localStorage при загрузке страницы
 (function() {
     try {
         var savedIndicators = localStorage.getItem('default_indicators_folder');
-        if (savedIndicators) DEFAULT_INDICATORS_FOLDER = savedIndicators;
+        if (savedIndicators) DEFAULT_INDICATORS_FOLDER = _normalizePinePath(savedIndicators);
 
         var savedScripts = localStorage.getItem('default_script_folder');
-        if (savedScripts) DEFAULT_SCRIPT_FOLDER = savedScripts;
+        if (savedScripts) DEFAULT_SCRIPT_FOLDER = _normalizePinePath(savedScripts);
         
         // ═══════ ВОССТАНОВЛЕНИЕ DIRDATA: ИНДИКАТОРОВ ═══════
         var dirSources = localStorage.getItem('pine_dir_sources');
@@ -3701,6 +4078,7 @@ async function pickIndicatorsDirectory() {
 }
 
 async function loadPineFromPath(path, inputs) {
+    path = _normalizePinePath(path);
     try {
         var src;
 
@@ -3732,7 +4110,8 @@ async function loadPineFromPath(path, inputs) {
         
         addLog('📊 Индикатор загружен: ' + path, 'pine');
     } catch(e) {
-        addLog('❌ Ошибка загрузки: ' + e.message, 'error');
+        var hint = /Failed to fetch/i.test(e.message) ? ' (сервер не запущен? bot_start.bat; либо путь чужого origin)' : '';
+        addLog('❌ Ошибка загрузки: ' + e.message + hint, 'error');
     }
 }
 
@@ -3779,6 +4158,67 @@ function _pineInputsByTitle(source, inputs) {
     return byTitle;
 }
 
+// Resin фиксирует ТФ request.security на этапе транспиляции: чтобы выбранный
+// пользователем ТФ применился, подставляем его в дефолт input.string ДО транспиляции.
+function _pineSourceWithInputs(source, inputs) {
+    if (!inputs) return source;
+    var defs = parsePineInputs(source);
+    var src = source;
+    defs.forEach(function(d) {
+        // панель передаёт значения по varName, консольные тесты — по title: принимаем оба
+        var val = inputs[d.title] !== undefined ? inputs[d.title] : inputs[d.varName];
+        if (d.type === 'string' && val !== undefined && String(val) !== String(d.defval)) {
+            var old = 'input.string("' + d.defval + '", "' + d.title + '"';
+            var nw = 'input.string("' + String(val).replace(/"/g, '') + '", "' + d.title + '"';
+            src = src.split(old).join(nw);
+        }
+    });
+    return src;
+}
+
+// Пункт 23: выпрямление каналов в одну прямую через весь график.
+// Причинный Pine хранит в истории старые положения линии (ломаная с вертикальными
+// соединителями); здесь Lower/Upper перезаписываются для ВСЕХ баров одной прямой
+// по финальным якорям запуска (служебные plot'ы __<Ch>A1P/A1T/A2P/A2T/W).
+function _straightenChannels(viz, barsObj) {
+    if (!viz || !viz.plots || !barsObj || !barsObj.time) return viz;
+    var byTitle = {};
+    viz.plots.forEach(function(p) { byTitle[p.title] = p; });
+    var lastVal = function(p) {
+        if (!p || !p.values) return undefined;
+        for (var i = p.values.length - 1; i >= 0; i--) {
+            var v = p.values[i];
+            if (v !== null && v !== undefined && isFinite(v)) return v;
+        }
+        return undefined;
+    };
+    ['Cur', 'Mid', 'Base'].forEach(function(ch) {
+        var a1p = lastVal(byTitle['__' + ch + 'A1P']);
+        var a1t = lastVal(byTitle['__' + ch + 'A1T']);
+        var a2p = lastVal(byTitle['__' + ch + 'A2P']);
+        var a2t = lastVal(byTitle['__' + ch + 'A2T']);
+        var a1i = lastVal(byTitle['__' + ch + 'A1I']);
+        var a2i = lastVal(byTitle['__' + ch + 'A2I']);
+        var w = lastVal(byTitle['__' + ch + 'W']);
+        var lo = byTitle[ch + ' Lower'], up = byTitle[ch + ' Upper'];
+        if (a1p === undefined || a2p === undefined || w === undefined || !lo || !up || !lo.values || !up.values) return;
+        // пункт 32: v9 отдаёт индексы якорей — прямая в пространстве баров (ровная на рынках с сессиями);
+        // v8 и старше индексов не имеют — fallback на время
+        var useIdx = (a1i !== undefined && a2i !== undefined && a2i !== a1i);
+        if (!useIdx && (a1t === undefined || a2t === undefined || a2t === a1t)) return;
+        var slope = useIdx ? (a2p - a1p) / (a2i - a1i) : (a2p - a1p) / (a2t - a1t);
+        var base = useIdx ? a2i : a2t;
+        for (var i = 0; i < barsObj.time.length && i < lo.values.length; i++) {
+            var x = useIdx ? i : barsObj.time[i];
+            var lv = a2p + slope * (x - base);
+            lo.values[i] = lv;
+            up.values[i] = lv + w;
+        }
+    });
+    viz.plots = viz.plots.filter(function(p) { return p.title.indexOf('__') !== 0; });
+    return viz;
+}
+
 function renderPineInputs(source) {
     var panel = document.getElementById('pineInputsPanel');
     if (!panel) return;
@@ -3790,25 +4230,42 @@ function renderPineInputs(source) {
     }
     panel.style.display = 'block';
     var html = '<div style="font-size:0.8rem;font-weight:700;color:#166534;margin-bottom:8px">⚙️ Параметры индикатора</div>';
+    // ── Пункт 18: bool "Show <X>" рендерится чекбоксом БЕЗ надписи в строке параметра <X> ──
+    var rows = [];
     inputs.forEach(function(inp) {
-        html += '<div class="pine-input-row">';
-        html += '<label>' + inp.title + ':</label>';
-        
+        if (inp.title.indexOf('__') === 0) return;   // пункт 23: служебные параметры не показываем
         // ── B5: использовать сохранённые inputs из window.__pineCurrentInputs, а не дефолт ──
         var savedVal = window.__pineCurrentInputs && window.__pineCurrentInputs[inp.varName];
         var useVal = (savedVal !== undefined) ? savedVal : inp.defval;
-        
+
+        var ctrl = '';
         if (inp.type === 'bool') {
             var checked = String(useVal) === 'true' || useVal === true ? ' checked' : '';
-            html += '<input type="checkbox" data-pine-input="' + inp.varName + '" data-pine-type="bool"' + checked + ' style="width:20px;height:20px">';
+            ctrl = '<input type="checkbox" data-pine-input="' + inp.varName + '" data-pine-type="bool"' + checked + ' style="width:20px;height:20px">';
         } else if (inp.type === 'string') {
-            html += '<input type="text" data-pine-input="' + inp.varName + '" data-pine-type="string" value="' + useVal + '">';
+            ctrl = '<input type="text" data-pine-input="' + inp.varName + '" data-pine-type="string" value="' + useVal + '">';
         } else {
             var step = String(useVal).indexOf('.') >= 0 ? '0.1' : '1';
-            html += '<input type="number" data-pine-input="' + inp.varName + '" data-pine-type="' + inp.type + '" value="' + useVal + '" step="' + step + '">';
+            ctrl = '<input type="number" data-pine-input="' + inp.varName + '" data-pine-type="' + inp.type + '" value="' + useVal + '" step="' + step + '">';
         }
-        html += '</div>';
+
+        if (inp.type === 'bool' && inp.title.indexOf('Show ') === 0) {
+            var target = inp.title.slice(5);
+            var hit = null;
+            for (var r = 0; r < rows.length; r++) { if (rows[r].label === target) { hit = rows[r]; break; } }
+            var cb = '<input type="checkbox" title="' + inp.title + '" data-pine-input="' + inp.varName + '" data-pine-type="bool"' + (String(useVal) === 'true' || useVal === true ? ' checked' : '') + ' style="width:20px;height:20px">';
+            if (hit) {
+                // пункт 22: чекбокс СЛЕВА от надписи параметра (зазор даёт gap строки)
+                hit.html = hit.html.replace('<div class="pine-input-row">', '<div class="pine-input-row">' + cb);
+            } else {
+                rows.push({ label: inp.title, html: '<div class="pine-input-row">' + cb + '<label>' + inp.title + ':</label></div>' });
+            }
+            return;
+        }
+        var lbl = '<label>' + inp.title + ':</label>';
+        rows.push({ label: inp.title, html: '<div class="pine-input-row">' + (inp.type === 'bool' ? ctrl + lbl : lbl + ctrl) + '</div>' });
     });
+    rows.forEach(function(r) { html += r.html; });
     html += '<button id="applyPineInputsBtn" class="primary" style="margin-top:8px;padding:6px 16px;font-size:0.75rem;min-width:auto">✅ Применить</button>';
     panel.innerHTML = html;
     document.getElementById('applyPineInputsBtn')?.addEventListener('click', function() {
@@ -3851,7 +4308,7 @@ async function runPineBacktest(inputs) {
     if (statusEl) statusEl.textContent = '⏳ Запуск...';
 
     try {
-        var result = ResinBridge.transpile(window.__pineCurrentSource);
+        var result = ResinBridge.transpile(_pineSourceWithInputs(window.__pineCurrentSource, inputs));
         if (!result.ok) {
             addLog('❌ Pine: ' + (result.errors || []).join('; '), 'pine');
             if (statusEl) statusEl.textContent = '❌ Ошибка компиляции';
@@ -4247,7 +4704,10 @@ document.addEventListener('DOMContentLoaded', function() {
     // 🆕 Автозагрузка последнего индикатора
     setTimeout(async function() {
         try {
-            var lastPath = localStorage.getItem('last_pine_path');
+            var lastPath = _normalizePinePath(localStorage.getItem('last_pine_path'));
+            // пункт 33.4: v9 (index space) по умолчанию; сохранённый v8 заменяется на v9
+            if (!lastPath) lastPath = 'indicators/Canals HTF v9 (index space).pine';
+            else if (lastPath.indexOf('Canals HTF v8') >= 0) lastPath = 'indicators/Canals HTF v9 (index space).pine';
             if (lastPath) {
                 var sel = document.getElementById('indicatorSelect');
                 if (sel) sel.value = lastPath;

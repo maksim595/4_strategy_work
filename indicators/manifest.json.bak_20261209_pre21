@@ -1,0 +1,14 @@
+{
+  "files": [
+    "sma3.pine",
+    "ema_cross.pine",
+    "bollinger.pine",
+    "rsi_ma.pine",
+    "macd.pine",
+    "fractals_v0.012.pine",
+    "Canals Strategy.pine",
+    "Canals Pivot v2.pine",
+    "Canals Nested v3.pine",
+    "Canals HTF v4.pine"
+  ]
+}

@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 set "PORT=8084"
-set "HTML_FILE=my_strategy_025.html"
+set "HTML_FILE=multi_bot_026.html"
 set "PID_FILE=%~dp0server.pid"
 
 if not exist "%~dp0%HTML_FILE%" (

@@ -1,0 +1,321 @@
+//@version=5
+indicator("Canals HTF v6 (significant lows)", overlay=true)
+
+// ═══════ ПРЯМЫЕ ПАРАЛЛЕЛЬНЫЕ КАНАЛЫ С ИЕРАРХИЕЙ ТФ (Pine-only) ═══════
+// Отличие от v5 (last pivots): якоря Base/Mid выбираются ПО ЗНАЧИМОСТИ —
+// два самых низких подтверждённых пивота окна с защитой разноса (пункт 25a).
+// Базовый канал = долгосрочная поддержка через всю историю (как на скринах TV),
+// а не наклон двух свежих минимумов. Cur остаётся «два последних пивота».
+// Канал = ПРЯМАЯ через два якоря, наклон в пространстве ВРЕМЕНИ (мс);
+// верхняя линия строго параллельна нижней (max отклонение high).
+// Границы W/M календарные (ISO-неделя / календарный месяц — как в агрегации Resin),
+// якорное время = реальный первый бар периода; канал младше ТФ графика скрыт.
+// Выпрямление в одну прямую через весь график делает HTML-бот (пункт 23).
+
+// ── Параметры (titles совместимы с панелью и чекбоксами v4/v5) ──
+curTF    = input.string("0", "Cur TF", options=["0", "15", "30", "60", "120", "240", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M"])
+midTF    = input.string("4h", "Mid TF", options=["15", "30", "60", "120", "240", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M"])
+baseTF   = input.string("1D", "Base TF", options=["60", "120", "240", "1h", "2h", "4h", "6h", "12h", "1D", "1W", "1M"])
+curL     = input.int(10, "Cur Pivot L", minval=2, maxval=50)
+emaLen   = input.int(233, "EMA Period", minval=5, maxval=500)
+tolPct   = input.float(0.05, "Touch Tolerance %", minval=0.01, maxval=1.0, step=0.01)
+showCur  = input.bool(true, "Show Cur TF")
+showMid  = input.bool(true, "Show Mid TF")
+showBase = input.bool(true, "Show Base TF")
+showEMA  = input.bool(true, "Show EMA Period")
+showSR   = input.bool(true, "Show S/R Levels")
+manual1  = input.float(0.0, "Manual Level 1", step=1)
+manual2  = input.float(0.0, "Manual Level 2", step=1)
+exposeAnchors = input.bool(false, "__Anchors")
+
+// ── Конвертация привычного ТФ в минуты ──
+f_min(s) =>
+    whole = str.tonumber(s)
+    n = str.length(s)
+    suf = str.substring(s, n - 1, n)
+    num = str.tonumber(str.substring(s, 0, n - 1))
+    num2 = na(num) ? 1 : num
+    mult = suf == "m" ? 1 : (suf == "h" or suf == "H") ? 60 : (suf == "d" or suf == "D") ? 1440 : (suf == "w" or suf == "W") ? 10080 : suf == "M" ? 43200 : na
+    na(whole) ? (na(mult) ? na : num2 * mult) : whole
+
+curMin  = (curTF == "0" or curTF == "chart") ? 0 : f_min(curTF)
+midMin  = f_min(midTF)
+baseMin = f_min(baseTF)
+
+// ── Защита иерархии ТФ (пункт 24): канал младше ТФ графика вырождается ──
+barSpan = na(time[1]) ? na : (time - time[1]) / 60000
+var float minSpan = na
+if not na(barSpan)
+    minSpan := na(minSpan) ? barSpan : math.min(minSpan, barSpan)
+hideMid    = not na(midMin) and not na(minSpan) and midMin < 0.9 * minSpan
+hideBase   = not na(baseMin) and not na(minSpan) and baseMin < 0.9 * minSpan
+hideCurHtf = curMin > 0 and not na(minSpan) and curMin < 0.9 * minSpan
+
+// Прямая в пространстве времени (мс): через (p1,t1) и (p2,t2), значение в момент tt
+f_line(p1, t1, p2, t2, tt) =>
+    p2 + (p2 - p1) / (t2 - t1) * (tt - t2)
+
+// ═══════ СРЕДНИЙ КАНАЛ (лаймовый, HTF): якоря = два значимых минимума окна ═══════
+mHtfH = request.security(syminfo.tickerid, midTF, high)
+mHtfL = request.security(syminfo.tickerid, midTF, low)
+newMid = not na(midMin) and ((midTF == "1W" or midTF == "W") ? weekofyear(time) != weekofyear(time[1]) : (midTF == "1M" or midTF == "M") ? (year(time) * 100 + month(time)) != (year(time[1]) * 100 + month(time[1])) : math.floor(time / (midMin * 60000)) != math.floor(time[1] / (midMin * 60000)))
+
+// Сдвиговый регистр 5 завершённых HTF-баров (фрактал L=2): push на границе периода
+var float ml0 = na
+var float ml1 = na
+var float ml2 = na
+var float ml3 = na
+var float ml4 = na
+var float mt0 = na
+var float mt1 = na
+var float mt2 = na
+var float mt3 = na
+var float mt4 = na
+var float mLastB = na
+if na(mLastB)
+    mLastB := time
+if newMid
+    ml4 := ml3
+    ml3 := ml2
+    ml2 := ml1
+    ml1 := ml0
+    ml0 := mHtfL[1]
+    mt4 := mt3
+    mt3 := mt2
+    mt2 := mt1
+    mt1 := mt0
+    mt0 := mLastB
+    mLastB := time
+
+mPivot = newMid and not na(ml4) and ml2 < ml0 and ml2 < ml1 and ml2 < ml3 and ml2 < ml4
+// Пункт 25a: mb1 = самый низкий пивот окна, mb2 = второй снизу с разносом >= 4 периодов
+var float mb1p = na
+var float mb1t = na
+var float mb2p = na
+var float mb2t = na
+var float mWidth = na
+mSpanMs = 4 * midMin * 60000
+if mPivot
+    if na(mb1p) or ml2 < mb1p
+        if not na(mb1p) and (mt2 - mb1t) >= mSpanMs
+            mb2p := mb1p
+            mb2t := mb1t
+        mb1p := ml2
+        mb1t := mt2
+        if not na(mb2p) and math.abs(mb2t - mb1t) < mSpanMs
+            mb2p := na
+            mb2t := na
+        mWidth := na
+    else if (na(mb2p) or ml2 < mb2p) and math.abs(mt2 - mb1t) >= mSpanMs
+        mb2p := ml2
+        mb2t := mt2
+        mWidth := na
+// Якоря в хронологическом порядке
+ma1p = (na(mb1p) or na(mb2p)) ? na : (mb1t < mb2t ? mb1p : mb2p)
+ma1t = (na(mb1p) or na(mb2p)) ? na : (mb1t < mb2t ? mb1t : mb2t)
+ma2p = (na(mb1p) or na(mb2p)) ? na : (mb1t < mb2t ? mb2p : mb1p)
+ma2t = (na(mb1p) or na(mb2p)) ? na : (mb1t < mb2t ? mb2t : mb1t)
+mLower = (hideMid or na(ma1t) or na(ma2t)) ? na : f_line(ma1p, ma1t, ma2p, ma2t, time)
+mDev = na(mLower) ? na : high - mLower
+if not na(mDev)
+    mWidth := na(mWidth) ? mDev : (mDev > mWidth ? mDev : mWidth)
+mUpper = (hideMid or na(mLower) or na(mWidth)) ? na : mLower + mWidth
+
+// ═══════ БАЗОВЫЙ КАНАЛ (голубой, HTF): якоря = два значимых минимума окна ═══════
+bHtfH = request.security(syminfo.tickerid, baseTF, high)
+bHtfL = request.security(syminfo.tickerid, baseTF, low)
+newBase = not na(baseMin) and ((baseTF == "1W" or baseTF == "W") ? weekofyear(time) != weekofyear(time[1]) : (baseTF == "1M" or baseTF == "M") ? (year(time) * 100 + month(time)) != (year(time[1]) * 100 + month(time[1])) : math.floor(time / (baseMin * 60000)) != math.floor(time[1] / (baseMin * 60000)))
+
+var float bl0 = na
+var float bl1 = na
+var float bl2 = na
+var float bl3 = na
+var float bl4 = na
+var float bt0 = na
+var float bt1 = na
+var float bt2 = na
+var float bt3 = na
+var float bt4 = na
+var float bLastLo = na
+var float bLastHi = na
+var float bLastB = na
+if na(bLastB)
+    bLastB := time
+if newBase
+    bLastLo := bHtfL[1]
+    bLastHi := bHtfH[1]
+    bl4 := bl3
+    bl3 := bl2
+    bl2 := bl1
+    bl1 := bl0
+    bl0 := bLastLo
+    bt4 := bt3
+    bt3 := bt2
+    bt2 := bt1
+    bt1 := bt0
+    bt0 := bLastB
+    bLastB := time
+
+bPivot = newBase and not na(bl4) and bl2 < bl0 and bl2 < bl1 and bl2 < bl3 and bl2 < bl4
+var float bb1p = na
+var float bb1t = na
+var float bb2p = na
+var float bb2t = na
+var float bWidth = na
+bSpanMs = 4 * baseMin * 60000
+if bPivot
+    if na(bb1p) or bl2 < bb1p
+        if not na(bb1p) and (bt2 - bb1t) >= bSpanMs
+            bb2p := bb1p
+            bb2t := bb1t
+        bb1p := bl2
+        bb1t := bt2
+        if not na(bb2p) and math.abs(bb2t - bb1t) < bSpanMs
+            bb2p := na
+            bb2t := na
+        bWidth := na
+    else if (na(bb2p) or bl2 < bb2p) and math.abs(bt2 - bb1t) >= bSpanMs
+        bb2p := bl2
+        bb2t := bt2
+        bWidth := na
+ba1p = (na(bb1p) or na(bb2p)) ? na : (bb1t < bb2t ? bb1p : bb2p)
+ba1t = (na(bb1p) or na(bb2p)) ? na : (bb1t < bb2t ? bb1t : bb2t)
+ba2p = (na(bb1p) or na(bb2p)) ? na : (bb1t < bb2t ? bb2p : bb1p)
+ba2t = (na(bb1p) or na(bb2p)) ? na : (bb1t < bb2t ? bb2t : bb1t)
+bLower = (hideBase or na(ba1t) or na(ba2t)) ? na : f_line(ba1p, ba1t, ba2p, ba2t, time)
+bDev = na(bLower) ? na : high - bLower
+if not na(bDev)
+    bWidth := na(bWidth) ? bDev : (bDev > bWidth ? bDev : bWidth)
+bUpper = (hideBase or na(bLower) or na(bWidth)) ? na : bLower + bWidth
+
+// ═══════ ТЕКУЩИЙ КАНАЛ (оранжевый): 0 = бары графика, иначе HTF; якоря = два последних ═══════
+cHtfH = request.security(syminfo.tickerid, curTF, high)
+cHtfL = request.security(syminfo.tickerid, curTF, low)
+newCurHtf = curMin > 0 and ((curTF == "1W" or curTF == "W") ? weekofyear(time) != weekofyear(time[1]) : (curTF == "1M" or curTF == "M") ? (year(time) * 100 + month(time)) != (year(time[1]) * 100 + month(time[1])) : math.floor(time / (curMin * 60000)) != math.floor(time[1] / (curMin * 60000)))
+
+var float cl0 = na
+var float cl1 = na
+var float cl2 = na
+var float cl3 = na
+var float cl4 = na
+var float ct0 = na
+var float ct1 = na
+var float ct2 = na
+var float ct3 = na
+var float ct4 = na
+var float cLastB = na
+if na(cLastB)
+    cLastB := time
+if newCurHtf
+    cl4 := cl3
+    cl3 := cl2
+    cl2 := cl1
+    cl1 := cl0
+    cl0 := cHtfL[1]
+    ct4 := ct3
+    ct3 := ct2
+    ct2 := ct1
+    ct1 := ct0
+    ct0 := cLastB
+    cLastB := time
+
+cPivotHtf = newCurHtf and not na(cl4) and cl2 < cl0 and cl2 < cl1 and cl2 < cl3 and cl2 < cl4
+var float ca1p = na
+var float ca1t = na
+var float ca2p = na
+var float ca2t = na
+var float cWidthHtf = na
+cOkHtf = na(ca2t) ? true : (ct2 - ca2t) >= 4 * curMin * 60000
+if cPivotHtf and cOkHtf
+    ca1p := ca2p
+    ca1t := ca2t
+    ca2p := cl2
+    ca2t := ct2
+    cWidthHtf := na
+cLowerHtf = (hideCurHtf or na(ca1t) or na(ca2t)) ? na : f_line(ca1p, ca1t, ca2p, ca2t, time)
+cDevHtf = na(cLowerHtf) ? na : high - cLowerHtf
+if not na(cDevHtf)
+    cWidthHtf := na(cWidthHtf) ? cDevHtf : (cDevHtf > cWidthHtf ? cDevHtf : cWidthHtf)
+cUpperHtf = (hideCurHtf or na(cLowerHtf) or na(cWidthHtf)) ? na : cLowerHtf + cWidthHtf
+
+// Локальная ветвь (curMin == 0): якоря = фрактальные минимумы баров графика (L = curL)
+cL = low[curL]
+cIsLow = true
+for i = 0 to curL*2
+    if i != curL
+        if low[i] <= cL
+            cIsLow := false
+
+var float la1p = na
+var float la1t = na
+var float la2p = na
+var float la2t = na
+var int la2i = na
+var float lWidth = na
+lOk = na(la2t) ? true : (bar_index - curL - la2i) >= curL * 2
+if cIsLow and lOk
+    la1p := la2p
+    la1t := la2t
+    la2p := cL
+    la2t := time[curL]
+    la2i := bar_index - curL
+    lWidth := na
+cLowerLoc = (na(la1t) or na(la2t)) ? na : f_line(la1p, la1t, la2p, la2t, time)
+lDev = na(cLowerLoc) ? na : high - cLowerLoc
+if not na(lDev)
+    lWidth := na(lWidth) ? lDev : (lDev > lWidth ? lDev : lWidth)
+cUpperLoc = (na(cLowerLoc) or na(lWidth)) ? na : cLowerLoc + lWidth
+
+cLower = curMin == 0 ? cLowerLoc : cLowerHtf
+cUpper = curMin == 0 ? cUpperLoc : cUpperHtf
+
+// ═══════ EMA + УРОВНИ ═══════
+emaLine    = ta.ema(close, emaLen)
+support    = (showSR and not hideBase) ? bLastLo : na
+resistance = (showSR and not hideBase) ? bLastHi : na
+
+// ═══════ СИГНАЛЫ (только от включённых каналов/уровней) ═══════
+tol = close * tolPct / 100
+buyCur  = showCur and not na(cLower) and (ta.crossover(close, cLower) or (low <= cLower + tol and close > cLower and close > open))
+sellCur = showCur and not na(cUpper) and (ta.crossunder(close, cUpper) or (high >= cUpper - tol and close < cUpper and close < open))
+buyMid  = showMid and not na(mLower) and (ta.crossover(close, mLower) or (low <= mLower + tol and close > mLower and close > open))
+sellMid = showMid and not na(mUpper) and (ta.crossunder(close, mUpper) or (high >= mUpper - tol and close < mUpper and close < open))
+buyBase = showBase and not na(bLower) and (ta.crossover(close, bLower) or (low <= bLower + tol and close > bLower and close > open))
+sellBase = showBase and not na(bUpper) and (ta.crossunder(close, bUpper) or (high >= bUpper - tol and close < bUpper and close < open))
+buyL  = (not na(support) and ta.crossover(close, support)) or (manual1 > 0 and ta.crossover(close, manual1)) or (manual2 > 0 and ta.crossover(close, manual2))
+sellL = (not na(resistance) and ta.crossunder(close, resistance)) or (manual1 > 0 and ta.crossunder(close, manual1)) or (manual2 > 0 and ta.crossunder(close, manual2))
+buySignal  = buyCur or buyMid or buyBase or buyL
+sellSignal = sellCur or sellMid or sellBase or sellL
+
+// ═══════ ВИЗУАЛИЗАЦИЯ ═══════
+plot(showCur ? cLower : na, "Cur Lower", color.orange, 2)
+plot(showCur ? cUpper : na, "Cur Upper", color.orange, 2)
+plot(showMid ? mLower : na, "Mid Lower", color.lime, 2)
+plot(showMid ? mUpper : na, "Mid Upper", color.lime, 2)
+plot(showBase ? bLower : na, "Base Lower", color.new(color.blue, 30), 2)
+plot(showBase ? bUpper : na, "Base Upper", color.new(color.blue, 30), 2)
+plot(showEMA ? emaLine : na, "EMA", color.gray, 2)
+plot(support, "Support", color.new(color.green, 40), 1, plot.style_linebr)
+plot(resistance, "Resistance", color.new(color.red, 40), 1, plot.style_linebr)
+plot(manual1 > 0 ? manual1 : na, "Level 1", color.blue, 1, plot.style_linebr)
+plot(manual2 > 0 ? manual2 : na, "Level 2", color.blue, 1, plot.style_linebr)
+
+plotshape(buySignal,  "BUY",  shape.labelup,   location.belowbar, color=color.green, text="BUY",  size=size.small)
+plotshape(sellSignal, "SELL", shape.labeldown, location.abovebar, color=color.red,   text="SELL", size=size.small)
+
+// ── Служебные plot'ы выпрямления (пункт 23): бот их не рисует, а перезаписывает ──
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la1p : ca1p) : na, "__CurA1P")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la1t : ca1t) : na, "__CurA1T")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la2p : ca2p) : na, "__CurA2P")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? la2t : ca2t) : na, "__CurA2T")
+plot(exposeAnchors and showCur and (curMin == 0 or not hideCurHtf) ? (curMin == 0 ? lWidth : cWidthHtf) : na, "__CurW")
+plot(exposeAnchors and showMid and not hideMid ? ma1p : na, "__MidA1P")
+plot(exposeAnchors and showMid and not hideMid ? ma1t : na, "__MidA1T")
+plot(exposeAnchors and showMid and not hideMid ? ma2p : na, "__MidA2P")
+plot(exposeAnchors and showMid and not hideMid ? ma2t : na, "__MidA2T")
+plot(exposeAnchors and showMid and not hideMid ? mWidth : na, "__MidW")
+plot(exposeAnchors and showBase and not hideBase ? ba1p : na, "__BaseA1P")
+plot(exposeAnchors and showBase and not hideBase ? ba1t : na, "__BaseA1T")
+plot(exposeAnchors and showBase and not hideBase ? ba2p : na, "__BaseA2P")
+plot(exposeAnchors and showBase and not hideBase ? ba2t : na, "__BaseA2T")
+plot(exposeAnchors and showBase and not hideBase ? bWidth : na, "__BaseW")

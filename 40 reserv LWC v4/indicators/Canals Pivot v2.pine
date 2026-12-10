@@ -1,0 +1,98 @@
+//@version=5
+indicator("Canals Pivot v2", overlay=true)
+
+// ═══════ ПИВОТ-КАНАЛЫ (этап 1: текущий ТФ) ═══════
+// Нижняя прямая через 2-3 пивота минимумов, верхняя — строго параллельная
+// через последний пивот максимум (единый наклон по минимумам).
+// Авто-уровни S/R из пивотов + ручные уровни.
+// Сигналы: пересечения/касания границ каналов и уровней.
+
+// ── Параметры ──
+L        = input.int(2, "Pivot Period (L)", minval=1, maxval=5)
+slopeN   = input.int(2, "Slope Pivots", minval=2, maxval=3)
+tolPct   = input.float(0.05, "Touch Tolerance %", minval=0.01, maxval=1.0, step=0.01)
+showAuto = input.bool(true, "Show Auto S/R Levels")
+manual1  = input.float(0.0, "Manual Level 1", step=1)
+manual2  = input.float(0.0, "Manual Level 2", step=1)
+
+// ── Детектор пивотов (паттерн эталона fractals_v0.012) ──
+hL = high[L]
+lL = low[L]
+isHigh = true
+isLow = true
+for i = 0 to L*2
+    if i != L
+        if high[i] >= hL
+            isHigh := false
+        if low[i] <= lL
+            isLow := false
+
+pivotBar = bar_index - L
+
+// ── Цепочки последних пивотов: цена + индекс бара ──
+var float lo1 = na
+var float lo2 = na
+var float lo3 = na
+var int loB1 = na
+var int loB2 = na
+var int loB3 = na
+var float hi1 = na
+var float hi2 = na
+var float hi3 = na
+var int hiB1 = na
+var int hiB2 = na
+var int hiB3 = na
+
+if isLow
+    lo3 := lo2
+    loB3 := loB2
+    lo2 := lo1
+    loB2 := loB1
+    lo1 := lL
+    loB1 := pivotBar
+
+if isHigh
+    hi3 := hi2
+    hiB3 := hiB2
+    hi2 := hi1
+    hiB2 := hiB1
+    hi1 := hL
+    hiB1 := pivotBar
+
+// ── Единый наклон по минимумам (2 или 3 пивота) ──
+slopeReady = slopeN == 3 ? (not na(lo3) and loB1 != loB3) : (not na(lo2) and loB1 != loB2)
+var float slope = na
+if slopeReady
+    slope := slopeN == 3 ? (lo1 - lo3) / (loB1 - loB3) : (lo1 - lo2) / (loB1 - loB2)
+
+// ── Параллельные прямые канала ──
+lowerLine = (na(lo1) or na(slope)) ? na : lo1 + slope * (bar_index - loB1)
+upperLine = (na(hi1) or na(slope)) ? na : hi1 + slope * (bar_index - hiB1)
+
+// ── Авто-уровни S/R из последних пивотов ──
+support    = showAuto ? lo1 : na
+resistance = showAuto ? hi1 : na
+
+// ── Сигналы: границы канала (пересечение + касание с отбоем) ──
+tol = close * tolPct / 100
+buyBoundary  = not na(lowerLine) and (ta.crossover(close, lowerLine) or (low <= lowerLine + tol and close > lowerLine and close > open))
+sellBoundary = not na(upperLine) and (ta.crossunder(close, upperLine) or (high >= upperLine - tol and close < upperLine and close < open))
+
+// ── Сигналы: уровни (авто + ручные) ──
+buyLevel  = (not na(support) and ta.crossover(close, support)) or (manual1 > 0 and ta.crossover(close, manual1)) or (manual2 > 0 and ta.crossover(close, manual2))
+sellLevel = (not na(resistance) and ta.crossunder(close, resistance)) or (manual1 > 0 and ta.crossunder(close, manual1)) or (manual2 > 0 and ta.crossunder(close, manual2))
+
+buySignal  = buyBoundary or buyLevel
+sellSignal = sellBoundary or sellLevel
+
+// ── Визуализация ──
+plot(lowerLine, "Lower Channel", color.green, 2)
+plot(upperLine, "Upper Channel", color.red, 2)
+plot(support, "Support", color.new(color.green, 40), 1, plot.style_linebr)
+plot(resistance, "Resistance", color.new(color.red, 40), 1, plot.style_linebr)
+plot(manual1 > 0 ? manual1 : na, "Manual 1", color.blue, 1, plot.style_linebr)
+plot(manual2 > 0 ? manual2 : na, "Manual 2", color.orange, 1, plot.style_linebr)
+
+// ── Сигнальные маркеры (рабочий паттерн проекта) ──
+plotshape(buySignal,  "BUY",  shape.labelup,   location.belowbar, color=color.green, text="BUY",  size=size.small)
+plotshape(sellSignal, "SELL", shape.labeldown, location.abovebar, color=color.red,   text="SELL", size=size.small)

@@ -1,0 +1,48 @@
+//@version=5
+indicator("Canals Strategy", overlay=true)
+
+// ═══════ КАНАЛЬНАЯ СТРАТЕГИЯ ═══════
+// Канал от экстремумов с наклоном от последних 3 экстремумов,
+// 3 внутренних уровня (25/50/75%), касания снизу/сверху с допуском.
+// Сигналы BUY/SELL работают через detectPineSignal -> handleSignal.
+
+// ── Параметры ──
+length    = input.int(20, "Channel Length", minval=5, maxval=200)
+levelsCnt = input.int(3, "Levels Count", minval=1, maxval=3)
+tolPct    = input.float(0.05, "Touch Tolerance %", minval=0.01, maxval=1.0, step=0.01)
+
+// ── Канал: экстремумы + наклон от последних 3 экстремумов ──
+hh = ta.highest(high, length)
+ll = ta.lowest(low, length)
+slopeH = (hh - hh[3]) / 3
+slopeL = (ll - ll[3]) / 3
+upper = hh + slopeH
+lower = ll + slopeL
+mid   = (upper + lower) / 2
+
+// ── Внутренние уровни канала ──
+chanRange = upper - lower
+lvl1 = lower + chanRange * 0.25
+lvl2 = lower + chanRange * 0.50
+lvl3 = lower + chanRange * 0.75
+
+// ── Касания границ с допуском (только по направлению свечи) ──
+tol = close * tolPct / 100
+touchLower = math.abs(close - lower) <= tol and close > open
+touchUpper = math.abs(close - upper) <= tol and close < open
+
+// ── Сигналы: пересечения границ и уровней + касания ──
+buySignal  = ta.crossover(close, lower) or touchLower or (levelsCnt >= 1 and ta.crossover(close, lvl1)) or (levelsCnt >= 2 and ta.crossover(close, lvl2)) or (levelsCnt >= 3 and ta.crossover(close, lvl3))
+sellSignal = ta.crossunder(close, upper) or touchUpper or (levelsCnt >= 1 and ta.crossunder(close, lvl3)) or (levelsCnt >= 2 and ta.crossunder(close, lvl2)) or (levelsCnt >= 3 and ta.crossunder(close, lvl1))
+
+// ── Визуализация канала и уровней ──
+plot(upper, "Upper", color.red, 2)
+plot(lower, "Lower", color.green, 2)
+plot(mid, "Mid", color.gray, 1)
+plot(lvl1, "Level 1", color.blue, 1)
+plot(lvl2, "Level 2", color.blue, 1)
+plot(lvl3, "Level 3", color.blue, 1)
+
+// ── Сигнальные маркеры (распознаются detectPineSignal) ──
+plotshape(buySignal,  "BUY",  shape.labelup,   location.belowbar, color=color.green, text="BUY",  size=size.small)
+plotshape(sellSignal, "SELL", shape.labeldown, location.abovebar, color=color.red,   text="SELL", size=size.small)
