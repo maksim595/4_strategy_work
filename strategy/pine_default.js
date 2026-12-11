@@ -4,7 +4,7 @@
     console.log('══════ 📊 PINE_DEFAULT (ETH 1H, L=5) ══════');
     
     if (typeof window.stealthV8 === 'undefined' || typeof window.stealthB8 === 'undefined') {
-        console.error('❌ A v8 / B v8 не загружены. Проверьте multi_bot_026.html');
+        console.error('❌ A v8 / B v8 не загружены. Проверьте multi_bot_027.html');
         alert('❌ Скрипты A v8 / B v8 не найдены. Перезагрузите страницу.');
         return;
     }

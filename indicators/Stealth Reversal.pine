@@ -1,0 +1,100 @@
+//@version=6
+indicator("Stealth Reversal", overlay=true)
+
+// ═══════ Inputs (аналог настроек Stealth A v8 / backtestStealthC) ═══════
+pivotLen      = input.int(20,    "Pivot Length",        minval=2)
+slBufferPct   = input.float(0.5, "SL Buffer %",         minval=0.0, step=0.1)
+minRR         = input.float(1.5, "Min R/R",            minval=0.0, step=0.1)
+minRange      = input.float(1.5, "Min Range %",         minval=0.0, step=0.1)
+sessionFilter = input.bool(true, "Session Filter (MSK)")
+sessionStartH = input.int(14,    "Session Start H",     minval=0, maxval=23)
+sessionStartM = input.int(30,    "Session Start M",     minval=0, maxval=59)
+sessionEndH   = input.int(20,    "Session End H",       minval=0, maxval=23)
+showLevels    = input.bool(true, "Show Levels")
+showRaw       = input.bool(false, "Show Raw Signals (debug)")
+
+// ═══════ Уровни Yesterday High/Low + локальные пивоты (ядро Stealth) ═══════
+yHigh = request.security(syminfo.tickerid, "D", high[0])
+yLow  = request.security(syminfo.tickerid, "D", low[0])
+localMaxRaw = ta.pivothigh(high, pivotLen, pivotLen)
+localMinRaw = ta.pivotlow(low, pivotLen, pivotLen)
+var float localMaxD = na
+var float localMinD = na
+if not na(localMaxRaw)
+    localMaxD := localMaxRaw
+if not na(localMinRaw)
+    localMinD := localMinRaw
+
+// ═══════ Сырые сигналы (идентично встроенному runStealthAv8) ═══════
+touchUpper  = high >= yHigh and close < yHigh
+red3        = close < open and close[1] < open[1] and close[2] < open[2]
+lowerCloseS = close[2] < close[3]
+volGrowS    = volume[2] > volume[3]
+noLowBreak  = low > yLow
+shortSig    = touchUpper and red3 and lowerCloseS and volGrowS and noLowBreak
+
+touchLower  = low <= yLow and close > yLow
+green3      = close > open and close[1] > open[1] and close[2] > open[2]
+higherClose = close[2] > close[3]
+volGrowL    = volume[2] > volume[3]
+noHighBreak = high < yHigh
+longSig     = touchLower and green3 and higherClose and volGrowL and noHighBreak
+
+// ═══════ SL / TP (как в backtestStealthC) ═══════
+slBuf = slBufferPct / 100
+// SHORT
+stopS = yHigh * (1 + slBuf)
+tp1S_localMin = not na(localMinD) and localMinD < close * 0.99 ? localMinD : na
+tp1S_yLow     = yLow < close * 0.99 ? yLow : na
+tp1S_fallback = close * 0.95
+tp1S_temp     = not na(tp1S_localMin) ? tp1S_localMin : (not na(tp1S_yLow) ? tp1S_yLow : tp1S_fallback)
+tp1S          = tp1S_temp < close * 0.95 ? close * 0.95 : tp1S_temp
+tp2S          = yLow
+// LONG
+stopL = yLow * (1 - slBuf)
+tp1L_localMax = not na(localMaxD) and localMaxD > close * 1.01 ? localMaxD : na
+tp1L_yHigh    = yHigh > close * 1.01 ? yHigh : na
+tp1L_fallback = close * 1.05
+tp1L_temp     = not na(tp1L_localMax) ? tp1L_localMax : (not na(tp1L_yHigh) ? tp1L_yHigh : tp1L_fallback)
+tp1L          = tp1L_temp > close * 1.05 ? close * 1.05 : tp1L_temp
+tp2L          = yHigh
+
+// ═══════ Фильтры (перенесены из JS checkSignal в Pine) ═══════
+rangeWidth = (yHigh - yLow) / yLow * 100
+rangeOk    = rangeWidth >= minRange
+// SHORT: валидность + R/R
+validS = not na(stopS) and not na(tp1S) and stopS > close and tp1S < close
+rrS    = validS ? (close - tp1S) / (stopS - close) : 0
+// LONG: валидность + R/R
+validL = not na(stopL) and not na(tp1L) and stopL < close and tp1L > close
+rrL    = validL ? (tp1L - close) / (close - stopL) : 0
+rrOkS  = rrS >= minRR
+rrOkL  = rrL >= minRR
+// Сессионный фильтр МСК (UTC+3)
+hMSK     = hour(time, "UTC+3")
+mMSK     = minute(time, "UTC+3")
+tMin     = hMSK * 60 + mMSK
+sessionOk = not sessionFilter or (tMin >= sessionStartH * 60 + sessionStartM and tMin < sessionEndH * 60)
+
+// ═══════ Итоговые сигналы ═══════
+shortFinal = shortSig and validS and rangeOk and rrOkS and sessionOk
+longFinal  = longSig and validL and rangeOk and rrOkL and sessionOk
+
+// ═══════ Визуализация ═══════
+plotshape(longFinal,  "BUY",  shape.labelup,   location.belowbar, color.green, size=size.normal, text="BUY")
+plotshape(shortFinal, "SELL", shape.labeldown, location.abovebar, color.red,   size=size.normal, text="SELL")
+plotshape(shortFinal, "S-SL",  shape.xcross,  location.abovebar, color.red,  size=size.tiny, text="SL=" + str.tostring(stopS, "#.##"))
+plotshape(shortFinal, "S-TP1", shape.circle,  location.abovebar, color.lime, size=size.tiny, text="TP1=" + str.tostring(tp1S, "#.##"))
+plotshape(shortFinal, "S-TP2", shape.circle,  location.abovebar, color.aqua, size=size.tiny, text="TP2=" + str.tostring(tp2S, "#.##"))
+plotshape(longFinal,  "L-SL",  shape.xcross,  location.belowbar, color.red,  size=size.tiny, text="SL=" + str.tostring(stopL, "#.##"))
+plotshape(longFinal,  "L-TP1", shape.circle,  location.belowbar, color.lime, size=size.tiny, text="TP1=" + str.tostring(tp1L, "#.##"))
+plotshape(longFinal,  "L-TP2", shape.circle,  location.belowbar, color.aqua, size=size.tiny, text="TP2=" + str.tostring(tp2L, "#.##"))
+
+plot(showLevels ? yHigh : na,     "yHigh",    color.blue)
+plot(showLevels ? yLow : na,      "yLow",     color.blue)
+plot(showLevels ? localMaxD : na, "localMax", color.red)
+plot(showLevels ? localMinD : na, "localMin", color.red)
+
+// Отладка: сырые сигналы (до фильтров) для теста паритета со встроенным ядром
+plotshape(showRaw ? shortSig : false, "RAW_SHORT", shape.labeldown, location.abovebar, color.gray, size=size.tiny, text="RAW_SHORT")
+plotshape(showRaw ? longSig : false,  "RAW_LONG",  shape.labelup,   location.belowbar, color.gray, size=size.tiny, text="RAW_LONG")

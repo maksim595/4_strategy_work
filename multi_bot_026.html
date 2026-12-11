@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Мультисигнальный бот v0.26 (UI 0.88-v5) + Stealth | lightweight-charts v5</title>
+    <title>Мультисигнальный бот v0.27 (UI 0.91-v5) + Stealth | lightweight-charts v5</title>
     <!-- ═══════ Полифилл ResizeObserver + devicePixelRatio для file:// на Android ═══════ -->
     <script>
     (function(){
@@ -217,7 +217,7 @@
     <div class="card">
         <div class="flex-row">
             <div>
-                <h1>📡 Мультисигнальный бот v0.26 + Stealth v11</h1>
+                <h1>📡 Мультисигнальный бот v0.27 + Stealth v11</h1>
                 <div style="font-size:0.8rem;margin-top:6px">📡 <span id="instrumentDisplay">ETH/USDT</span> | Williams Fractals | <span class="fix-highlight">lightweight-charts v5</span> | МСК (UTC+3) | <span class="heartbeat-badge" id="heartbeatBadge">💓 пульс: —</span></div>
             </div>
             <div style="display:flex;align-items:center;gap:12px">
@@ -236,6 +236,7 @@
                     <option value="coinbase">Coinbase crypto</option>
                     <option value="finnhub">Finnhub (ключ)</option>
                     <option value="twelve">Twelve Data (ключ)</option>
+                    <option value="stockanalysis">StockAnalysis (без ключа)</option>
                 </select>
                 <input type="text" id="dsApiKey" placeholder="API-ключ" style="width:80px;display:none" title="Ключ для Finnhub / Twelve Data">
                 <input type="text" id="instrumentInput" value="ETHUSDT" style="width:90px">
@@ -283,7 +284,9 @@
             <button id="resetAccountBtn" class="warning">🔄 Сброс истории</button>
             <button id="clearLogBtn">🗑️ Очистить лог</button>
         </div>
-        <div class="settings-panel">
+        <div class="settings-panel" id="mainSettingsPanel" style="flex-direction:column;align-items:stretch">
+            <div class="ci-head" id="mainSettingsToggle" style="font-size:0.85rem;color:#1e4b8f">⚙️ Основные настройки торговли <span id="mainSettingsArrow" style="margin-left:6px">▶</span></div>
+            <div id="mainSettingsBody" style="display:none;flex-wrap:wrap;gap:16px">
             <div class="setting-item"><label>🔍 Фрактал (L):</label><input type="number" id="fractalPeriod" value="5" step="1" min="1" max="5" style="width:50px"></div>
             <div class="setting-item"><label>⏮️ Backstep:</label><input type="range" id="backstepSlider" value="2" min="0" max="6" step="1" style="width:70px"><span id="backstepValue" class="backstep-display">2</span><span class="backstep-status" id="backstepStatus">2 бара подтверждения</span></div>
             <div class="setting-item"><label>📐 Риск:</label><div class="param-group"><input type="number" id="riskValue" value="1.0" step="0.1" min="0.1"><select id="riskUnit"><option value="percent">%</option><option value="usd">$</option></select></div></div>
@@ -296,6 +299,7 @@
             <div class="setting-item"><label>⚡ Мульти:</label><select id="multiModeSelect"><option value="off">Выкл</option><option value="add">Добавление</option><option value="exclude">Исключение</option></select></div>
             <div class="setting-item"><label>🔢 Множитель:</label><input type="number" id="multiplierValue" value="1.0" step="0.1" min="0.1" max="10" style="width:60px"></div>
             <div class="setting-item"><button id="applySettingsBtn" style="background:#0ea5e9;border:1px solid #0ea5e9;color:white;padding:6px 16px;border-radius:28px;font-size:0.8rem;font-weight:600;cursor:pointer">💾 Применить</button></div>
+            </div>
         </div>
         <div class="strategy-flags-box">
             <span style="font-size:0.7rem;font-weight:700;color:#166534;margin-right:8px">🔧 Стратегии:</span>
@@ -304,7 +308,7 @@
             <label class="strategy-flag" id="flagExcludeOnly"><input type="checkbox" id="checkboxExcludeOnly"> ✅ Exclude: только противоположные</label>
             <label class="strategy-flag" id="flagPineSignals"><input type="checkbox" id="checkboxPineSignals"> ✅ Pine-сигналы</label>
         </div>
-        <div class="fix-info"><strong>✅ v0.26 + Stealth v11:</strong> lightweight-charts v5 | Williams Fractals | Pine Script | Backstep 0-6 | Без свечи | <span id="trailingStatusDisplay" style="font-weight:700;color:#047857">Трейлинг: Вкл</span> | Мульти-режимы | Telegram | 12 ТФ | A v8 + B v8 + C v11</div>
+        <div class="fix-info"><strong>✅ v0.27 + Stealth v11:</strong> lightweight-charts v5 | Williams Fractals | Pine Script | Backstep 0-6 | Без свечи | <span id="trailingStatusDisplay" style="font-weight:700;color:#047857">Трейлинг: Вкл</span> | Мульти-режимы | Telegram | 12 ТФ | A v8 + B v8 + C v11</div>
         <div class="notifications-panel">
             <div class="notifications-grid">
                 <div class="notification-inline"><label style="font-size:0.75rem;font-weight:600;color:#4338ca">🔔 Telegram:</label><input type="text" id="tgBotToken" placeholder="Token"><input type="text" id="tgChatId" placeholder="Chat ID"><label class="checkbox-label"><input type="checkbox" id="tgEnabled">Вкл</label><button class="test-btn" id="testTgBtn">📤 Тест</button></div>
@@ -363,7 +367,8 @@
     <!-- ═══════ ПАНЕЛЬ ЗАПУСКА ЗАГРУЖЕННОГО СКРИПТА (правка 14) ═══════ -->
     <div class="settings-panel" id="scriptLaunchPanel"
          style="margin-top:16px;background:#fef3c7;border:2px solid #f59e0b;flex-direction:column;gap:10px;display:none">
-        <div style="font-size:0.85rem;font-weight:700;color:#92400e">⚙️ Параметры запуска загруженного скрипта</div>
+        <div class="ci-head" id="scriptLaunchToggle" style="font-size:0.85rem;color:#92400e">⚙️ Параметры запуска загруженного скрипта <span id="scriptLaunchArrow" style="margin-left:6px">▶</span></div>
+        <div id="scriptLaunchBody" style="display:none;flex-direction:column;gap:10px">
 
         <!-- Выбор функции -->
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%">
@@ -383,6 +388,7 @@
         <!-- Статус -->
         <div id="scriptLaunchStatus" style="font-size:0.75rem;color:#92400e;width:100%">
             ℹ️ Загрузите скрипт через 📂 выше — здесь появятся доступные функции.
+        </div>
         </div>
     </div>
 
@@ -431,7 +437,7 @@
             <div id="eventLog" class="log-area" style="max-height:280px"></div>
         </div></div>
     </div>
-    <footer>⚡ Binance REST API | v0.26 + Stealth v11 | lightweight-charts v5 + Williams Fractals + Pine Script</footer>
+    <footer>⚡ Binance REST API | v0.27 + Stealth v11 | lightweight-charts v5 + Williams Fractals + Pine Script</footer>
 </div>
 
 <script>
@@ -442,8 +448,8 @@ let lwcResizeObserver = null;
 let lwcMarkersHandle = null;
 let pineVizHandle = null;
 
-const BOT_VERSION='0.26';
-const UI_VERSION='0.88-v5';   // Версия UI (альтернативная версия на LWC v5) — повышать при каждой правке; видна в title и стартовом логе
+const BOT_VERSION='0.27';
+const UI_VERSION='0.91-v5';   // Версия UI (альтернативная версия на LWC v5) — повышать при каждой правке; видна в title и стартовом логе
 const MAX_TRADES_COUNT=500,MAX_LOG_ENTRIES=2000,MAX_BARS_COUNT=1000,TRADES_CLEANUP_THRESHOLD=50,MAX_POSITIONS=10;
 let virtualBalance=10000,positions=[],tradesHistory=[],totalTradesCount=0,winTradesCount=0,lossTradesCount=0,netProfitSum=0;
 let riskConfig={value:1,unit:'percent'},tpConfig={value:2,unit:'percent'},slConfig={value:1,unit:'percent'};
@@ -473,6 +479,7 @@ const $=id=>document.getElementById(id);
 function getMskTime(){return new Date()}
 function formatTimeMsk(){return getMskTime().toLocaleTimeString('ru-RU',{timeZone:'Europe/Moscow',hour12:false})}
 function formatFullTimeMsk(){return getMskTime().toLocaleString('ru-RU',{timeZone:'Europe/Moscow',hour12:false})}
+function _fmtMskMs(ms){try{return new Date(ms).toLocaleString('ru-RU',{timeZone:'Europe/Moscow',hour12:false});}catch(e){return String(ms);}}
 
 // Переменные throttle (время последнего рендера)
 var _lastLogRenderTime = 0;
@@ -700,7 +707,7 @@ function detectFractalSignalRaw(){
     return {type:rawSignal, priceLevel:priceLevel, barIndex:idx};
 }
 function sendTgMessage(text,attempt){attempt=attempt||1;if(!notificationsConfig.telegram.enabled||!notificationsConfig.telegram.botToken||!notificationsConfig.telegram.chatId)return;tgPendingQueue.push({text:text,attempt:attempt,timestamp:Date.now()});if(!tgProcessing)processTgQueue()}
-async function processTgQueue(){if(tgPendingQueue.length===0){tgProcessing=false;return}tgProcessing=true;var now=Date.now();tgPendingQueue=tgPendingQueue.filter(function(i){return now-i.timestamp<60000});if(tgPendingQueue.length===0){tgProcessing=false;return}var item=tgPendingQueue.shift();var maxRetries=notificationsConfig.telegram.retries||2;var timeout=(notificationsConfig.telegram.timeout||15)*1000;var fullText=item.attempt>0?'Повтор #'+(item.attempt+1)+'\n'+item.text:item.text;try{var controller=new AbortController();var timer=setTimeout(function(){controller.abort()},timeout);var resp=await fetch('https://api.telegram.org/bot'+notificationsConfig.telegram.botToken+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:notificationsConfig.telegram.chatId,text:fullText,parse_mode:'HTML'}),signal:controller.signal});clearTimeout(timer);var result=await resp.json();if(result.ok){addLog('Telegram: доставлено','tg_sent')}else{throw new Error(result.description||'HTTP '+resp.status)}}catch(err){addLog('Telegram: '+err.message,'tg_error');if(item.attempt<maxRetries){await new Promise(function(r){setTimeout(r,3000)});tgPendingQueue.unshift({text:item.text,attempt:item.attempt+1,timestamp:Date.now()})}else{addLog('Telegram: превышено повторов','error')}}finally{if(tgPendingQueue.length>0)setTimeout(function(){processTgQueue()},1500);else{tgProcessing=false}}}
+async function processTgQueue(){if(tgPendingQueue.length===0){tgProcessing=false;return}tgProcessing=true;var now=Date.now();tgPendingQueue=tgPendingQueue.filter(function(i){return now-i.timestamp<60000});if(tgPendingQueue.length===0){tgProcessing=false;return}var item=tgPendingQueue.shift();var maxRetries=notificationsConfig.telegram.retries||2;var timeout=(notificationsConfig.telegram.timeout||15)*1000;var fullText=item.attempt>1?'Повтор #'+item.attempt+'\n'+item.text:item.text;try{var controller=new AbortController();var timer=setTimeout(function(){controller.abort()},timeout);var resp=await fetch('https://api.telegram.org/bot'+notificationsConfig.telegram.botToken+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:notificationsConfig.telegram.chatId,text:fullText}),signal:controller.signal});clearTimeout(timer);var result=await resp.json();if(result.ok){addLog('Telegram: доставлено','tg_sent')}else{throw new Error(result.description||'HTTP '+resp.status)}}catch(err){addLog('Telegram: '+err.message,'tg_error');if(item.attempt<maxRetries){await new Promise(function(r){setTimeout(r,3000)});tgPendingQueue.unshift({text:item.text,attempt:item.attempt+1,timestamp:Date.now()})}else{addLog('Telegram: превышено повторов','error')}}finally{if(tgPendingQueue.length>0)setTimeout(function(){processTgQueue()},1500);else{tgProcessing=false}}}
 function handleSignal(signal,barIndex){
     var rawType=signal.type;
     var tradeDirection=invertSignal?(rawType==='long'?'short':'long'):rawType;
@@ -711,7 +718,7 @@ function handleSignal(signal,barIndex){
     var bsText=signal.isPine?'':' [BS='+(noCandleCheck?0:userBackstep)+']';
     addLog('СИГНАЛ: '+signalText+invText+ncText+bsText+' | Уровень: '+signal.priceLevel.toFixed(2),'signal');
     if($('signalLabel')){$('signalLabel').className='signal-badge '+(rawType==='long'?'signal-long':'signal-short');$('signalLabel').innerHTML=rawType==='long'?'🟢 LONG':'🔴 SHORT'}
-    sendTgMessage('СИГНАЛ: '+signalText+invText+ncText+bsText+'\n'+currentInstrument+' | '+selectedTimeframe+'\n🕐 '+formatTimeMsk()+'\nУровень: '+signal.priceLevel.toFixed(2)+'\nЦена: '+currentPrice.toFixed(2)+'\nБот v'+BOT_VERSION);
+    if(notificationsConfig.telegram.signalNotify==='all' || botActive){ sendTgMessage('СИГНАЛ: '+signalText+invText+ncText+bsText+'\n'+currentInstrument+' | '+selectedTimeframe+'\n🕐 '+formatTimeMsk()+'\nУровень: '+signal.priceLevel.toFixed(2)+'\nЦена: '+currentPrice.toFixed(2)+'\nБот v'+BOT_VERSION); }
     if(!botActive)return;
     if(multiModeConfig.mode==='off'){
         if(!hasAnyPosition())openPosition(tradeDirection,currentPrice,barIndex,false)
@@ -997,7 +1004,20 @@ function initLightweightChart(){
             shiftVisibleRangeOnNewBar: true,
             visible: true,
             barSpacing: 6,
-            minBarSpacing: 3
+            minBarSpacing: 3,
+            // п.46: подписи шкалы времени в МСК (UTC+3), display-only — данные баров остаются UTC (скрипты/бэктесты не затрагиваются)
+            tickMarkFormatter: function(time, tickMarkType) {
+                var d = (typeof time === 'object' && time !== null && time.year)
+                    ? new Date(Date.UTC(time.year, time.month - 1, time.day))
+                    : new Date((time + 3 * 3600) * 1000);
+                var pad = function(n){ return ('0' + n).slice(-2); };
+                var mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+                if (tickMarkType === 0) return String(d.getUTCFullYear());
+                if (tickMarkType === 1) return mon[d.getUTCMonth()];
+                if (tickMarkType === 2) return pad(d.getUTCDate()) + '.' + pad(d.getUTCMonth() + 1);
+                if (tickMarkType === 4) return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
+                return pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes());
+            }
         },
         // Скролл: touch + мышь (для десктопа)
         handleScroll: {
@@ -1380,7 +1400,7 @@ function saveProfile() {
 
     var p = {
         name: 'profile_' + Date.now(),
-        version: 'v0.26-pine',
+        version: 'v0.27-pine',
         timestamp: new Date().toISOString(),
         instrument: currentInstrument,
         timeframe: selectedTimeframe,
@@ -1895,7 +1915,7 @@ function _mapSymbol(sym, src) {
     // пункт 34: снимаем ЛЮБОЙ крипто-суффикс перед добавлением суффикса источника,
     // иначе готовые форматы (ETH-USD/ETHUSD/ETH/USD) ломались двойным суффиксом → 404
     var crypto = _isCryptoSym(sym);
-    if (!crypto) return sym; // акции/ETF передаются как есть
+    if (!crypto) return src === 'stockanalysis' ? sym.toUpperCase() : sym; // акции/ETF как есть (StockAnalysis — uppercase)
     var base = sym.replace(/USDT$|USDC$/, '').replace(/-USD$|\/USD$|USD$/, '');
     if (src === 'yahoo' || src === 'coinbase') return base + '-USD';
     if (src === 'kraken') return base + 'USD';
@@ -1908,7 +1928,8 @@ function _srcNativeMin(src, tf) {
     var B = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '2h': 120, '4h': 240, '6h': 360, '12h': 720, '1d': 1440, '1w': 10080, '1M': 43200 };
     var F = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '1d': 1440, '1w': 10080, '1M': 43200 };
     var T = { '1m': 1, '5m': 5, '15m': 15, '30m': 30, '1h': 60, '4h': 240, '1d': 1440, '1w': 10080, '1M': 43200 };
-    var m = src === 'kraken' ? K : src === 'coinbase' ? C : src === 'bybit' ? B : src === 'finnhub' ? F : src === 'twelve' ? T : null;
+    var SA = { '1d': 1440 };   // п.44: StockAnalysis — только дневные (1w/1M агрегацией из 1d)
+    var m = src === 'kraken' ? K : src === 'coinbase' ? C : src === 'bybit' ? B : src === 'finnhub' ? F : src === 'twelve' ? T : src === 'stockanalysis' ? SA : null;
     if (!m) return null;
     return m[tf] !== undefined ? m[tf] : null;
 }
@@ -2015,15 +2036,30 @@ async function _twelveBars(sym, tf, mode) {
     var out = j.values.map(function(x) { return { t: Date.parse(x.datetime + 'Z'), o: +x.open, h: +x.high, l: +x.low, c: +x.close, v: +x.volume || 0 }; });
     return _finishBars(out, 'twelve', tf, mode);
 }
+async function _stockanalysisBars(sym, tf, mode) {
+    // п.44: StockAnalysis — бесплатно, без ключа, CORS разрешён (работает на Android через http-сервер);
+    // только акции США, дневные бары (~1 год); 1w/1M — агрегацией из 1d; интрадей и крипта не поддержаны.
+    if (_isCryptoSym(sym)) throw new Error('StockAnalysis: только акции США (не крипта)');
+    if (_srcNativeMin('stockanalysis', tf) === null && !_srcAggBase('stockanalysis', tf)) throw new Error('StockAnalysis: только дневные/старшие ТФ (1d/1w/1M)');
+    var ticker = _mapSymbol(sym, 'stockanalysis');
+    var url = 'https://api.stockanalysis.com/api/symbol/s/' + encodeURIComponent(ticker) + '/history' + (mode === 'last' ? '?range=1M' : '?range=5Y');
+    var r = await fetch(url); if (!r.ok) throw new Error('StockAnalysis HTTP ' + r.status);
+    var j = await r.json();
+    var d = j && j.data; var rows = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : []);
+    if (!Array.isArray(rows) || !rows.length) throw new Error('StockAnalysis: нет данных по ' + ticker);
+    var out = rows.map(function(x) { return { t: Date.parse(x.t + 'T00:00:00Z'), o: +x.o, h: +x.h, l: +x.l, c: +x.c, v: +x.v || 0 }; });
+    return _finishBars(out, 'stockanalysis', tf, mode);
+}
 async function _fetchBarsAny(sym, tf, mode) {
     var crypto = _isCryptoSym(sym);
-    var chain = crypto ? [dataSource, 'yahoo', 'bybit', 'kraken', 'coinbase', 'binance'] : [dataSource, 'yahoo', 'finnhub', 'twelve'];
+    var chain = crypto ? [dataSource, 'yahoo', 'bybit', 'kraken', 'coinbase', 'binance'] : [dataSource, 'stockanalysis', 'yahoo', 'finnhub', 'twelve'];
     chain = chain.filter(function(s, i) { return chain.indexOf(s) === i; });
     var lastErr = null;
     for (var i = 0; i < chain.length; i++) {
         var src = chain[i];
         if ((src === 'finnhub' || src === 'twelve') && !localStorage.getItem('ds_api_key')) continue;
         if (src === 'binance' && !crypto) continue;
+        if (src === 'stockanalysis' && crypto) continue;
         if (!crypto && (src === 'kraken' || src === 'coinbase' || src === 'bybit')) continue;
         try {
             var bars;
@@ -2033,6 +2069,7 @@ async function _fetchBarsAny(sym, tf, mode) {
             else if (src === 'bybit') bars = await _bybitBars(sym, tf, mode);
             else if (src === 'finnhub') bars = await _finnhubBars(sym, tf, mode);
             else if (src === 'twelve') bars = await _twelveBars(sym, tf, mode);
+            else if (src === 'stockanalysis') bars = await _stockanalysisBars(sym, tf, mode);
             else bars = await _binanceBars(sym, tf, mode);
             if (bars && bars.length) return { bars: bars, source: src };
             lastErr = new Error(src + ': пустой ответ');
@@ -2288,7 +2325,7 @@ document.getElementById('clearTradesBtn')?.addEventListener('click', function() 
 $('resetAccountBtn')?.addEventListener('click', _resetAccountInternal);
 $('changeInstrumentBtn')?.addEventListener('click',async function(){
     var ns=$('instrumentInput')?.value.toUpperCase().replace('/','')||'ETHUSDT';
-    if(dataSource==='yahoo'){ns=ns.replace(/[^A-Z.\-]/g,'');if(!ns)ns='AAPL';}
+    if(dataSource==='yahoo'||dataSource==='stockanalysis'){ns=ns.replace(/[^A-Z.\-]/g,'');if(!ns)ns='AAPL';}
     var tf=$('timeframeSelect')?.value||'1h';
     var changed=(ns!==currentInstrument||tf!==selectedTimeframe);
     if(ns!==currentInstrument&&window.unpinPineChannels)window.unpinPineChannels(true);
@@ -2296,7 +2333,7 @@ $('changeInstrumentBtn')?.addEventListener('click',async function(){
     if(changed&&positions.length>0)closeAllPositions(currentPrice||0,'Смена');
     currentInstrument=ns;
     selectedTimeframe=tf;
-    if($('instrumentDisplay'))$('instrumentDisplay').textContent=(dataSource==='yahoo'?ns:ns.replace('USDT','/USDT'));
+    if($('instrumentDisplay'))$('instrumentDisplay').textContent=((dataSource==='yahoo'||dataSource==='stockanalysis')?ns:ns.replace('USDT','/USDT'));
     if($('currentTFDisplay'))$('currentTFDisplay').innerText=tf;
     lastProcessedCandleTime=null;
     lastBarAddedTime=0;
@@ -2318,10 +2355,10 @@ $('dataSourceSelect')?.addEventListener('change',function(){
     var cryptoSrc=(dataSource==='binance'||dataSource==='bybit'||dataSource==='kraken'||dataSource==='coinbase');
     if(cryptoSrc){
         if(!/USDT$|USDC$/.test($('instrumentInput').value))$('instrumentInput').value='ETHUSDT';
-    }else if(dataSource==='yahoo'){
+    }else if(dataSource==='yahoo'||dataSource==='stockanalysis'){
         if(/USDT$/.test($('instrumentInput').value))$('instrumentInput').value='AAPL';
     }
-    addLog('📡 Источник: '+dataSource+(dataSource==='yahoo'?' — история через локальный прокси (bot_start.bat)':''),'info');
+    addLog('📡 Источник: '+dataSource+(dataSource==='yahoo'?' — история через локальный прокси (bot_start.bat)':dataSource==='stockanalysis'?' — бесплатно, без ключа, дневные ТФ акций США (1d/1w/1M)':''),'info');
     $('changeInstrumentBtn')?.click();
 });
 $('dsApiKey')?.addEventListener('change',function(){
@@ -3316,8 +3353,8 @@ window.backtestStealthC.showTrade = function(id) {
     if (!t) { console.log('❌ Сделка #' + id + ' не найдена'); return; }
     console.log('══════ 🔍 Сделка #' + t.id + ' ══════');
     console.log('  Side:', t.side.toUpperCase());
-    console.log('  Entry:', t.entry.toFixed(4), '| Time:', t.entryTime, '| bar#' + t.entryIdx);
-    console.log('  Exit: ', t.exit.toFixed(4),  '| Time:', t.exitTime,  '| bar#' + t.exitIdx);
+    console.log('  Entry:', t.entry.toFixed(4), '| Time:', _fmtMskMs(Date.parse(t.entryTime)), '| bar#' + t.entryIdx);
+    console.log('  Exit: ', t.exit.toFixed(4),  '| Time:', _fmtMskMs(Date.parse(t.exitTime)),  '| bar#' + t.exitIdx);
     console.log('  Stop: ', t.stop.toFixed(4));
     console.log('  TP1:  ', t.tp1.toFixed(4), '| TP2:', t.tp2.toFixed(4), '| TP3:', t.tp3.toFixed(4));
     console.log('  Size: ', t.size.toFixed(4));
@@ -3479,7 +3516,7 @@ window.scanStealthBv8 = async function(opts) {
     }
     if (notifyTelegram && results.length > 0) {
         var top = results.slice(0, 3);
-        var msg = '🔔 Stealth B v8: ' + results.length + ' сигналов\n\n' + top.map(function(r){ return r.symbol + ' ' + r.side.toUpperCase() + ' RR=' + r.rr.toFixed(2) + '\nEntry=' + r.entry.toFixed(4); }).join('\n\n');
+        var msg = '🔔 Stealth B v8: ' + results.length + ' сигналов\n🕐 ' + formatTimeMsk() + '\n\n' + top.map(function(r){ return r.symbol + ' ' + r.side.toUpperCase() + ' RR=' + r.rr.toFixed(2) + '\nEntry=' + r.entry.toFixed(4); }).join('\n\n');
         try { sendTgMessage(msg); } catch(e) {}
     }
     if (autoSwitch && results.length > 0) window.scanSwitchToSymbol(results[0].symbol);
@@ -3744,7 +3781,7 @@ plot(localMinD, "localMin", color.red)`;
     }
     if (notifyTelegram && allPassed.length > 0) {
         var last = allPassed[0];
-        try { sendTgMessage('🔔 A v8: ' + currentInstrument + ' ' + last.side.toUpperCase() + ' @ ' + last.entry.toFixed(2) + '\nSL: ' + last.stop.toFixed(2) + '\nTP1: ' + last.tp1.toFixed(2)); } catch(e) {}
+        try { sendTgMessage('🔔 A v8: ' + currentInstrument + ' ' + last.side.toUpperCase() + ' @ ' + last.entry.toFixed(2) + '\nSL: ' + last.stop.toFixed(2) + '\nTP1: ' + last.tp1.toFixed(2) + '\n🕐 ' + formatTimeMsk()); } catch(e) {}
     }
     if (!silent) addLog('📊 A v8: SHORT=' + passedShort.length + ' LONG=' + passedLong.length, 'pine');
     return { passedShort: passedShort, passedLong: passedLong, rejected: rejected, stats: stats };
@@ -4296,7 +4333,9 @@ function renderPineInputs(source) {
         return;
     }
     panel.style.display = 'block';
-    var html = '<div style="font-size:0.8rem;font-weight:700;color:#166534;margin-bottom:8px">⚙️ Параметры индикатора</div>';
+    var wasExpanded49 = !!(document.getElementById('pineInputsBody') && document.getElementById('pineInputsBody').style.display !== 'none');
+    var html = '<div class="ci-head" id="pineInputsToggle" style="font-size:0.8rem;color:#166534;margin-bottom:8px">⚙️ Параметры индикатора <span id="pineInputsArrow" style="margin-left:6px">▶</span></div>';
+    html += '<div id="pineInputsBody" style="display:none">';
     // ── Пункт 18: bool "Show <X>" рендерится чекбоксом БЕЗ надписи в строке параметра <X> ──
     var rows = [];
     var preset38 = _pinePresetActive();
@@ -4348,7 +4387,12 @@ function renderPineInputs(source) {
     });
     rows.forEach(function(r) { html += r.html; });
     html += '<button id="applyPineInputsBtn" class="primary" style="margin-top:8px;padding:6px 16px;font-size:0.75rem;min-width:auto">✅ Применить</button>';
+    html += '</div>';
     panel.innerHTML = html;
+    var body49 = document.getElementById('pineInputsBody'), arrow49 = document.getElementById('pineInputsArrow');
+    if (body49) body49.style.display = wasExpanded49 ? 'block' : 'none';
+    if (arrow49) arrow49.textContent = wasExpanded49 ? '▼' : '▶';
+    ciBind('pineInputsToggle', 'pineInputsBody', 'pineInputsArrow', 'block');
     document.getElementById('applyPineInputsBtn')?.addEventListener('click', function() {
         applyPineInputs();
     });
@@ -4390,9 +4434,14 @@ async function applyPineInputs() {
     });
     // п.38: при активном пресете его поля не перезаписывают ручные значения (вернутся в «Свой»)
     var preset38 = (newInputs.preset && PINE_PRESETS[newInputs.preset]) ? newInputs.preset : null;
+    var prev38 = window.__pineCurrentInputs || {};
     if (preset38) {
-        var prev38 = window.__pineCurrentInputs || {};
         Object.keys(PINE_PRESETS[preset38]).forEach(function(k) {
+            if (prev38[k] !== undefined) newInputs[k] = prev38[k];
+        });
+    } else if (newInputs.preset === '🎛️ Свой' && prev38.preset && PINE_PRESETS[prev38.preset]) {
+        // п.45: переход с пресета на «Свой» — вернуть сохранённые ручные значения, а не читать заблокированную панель
+        Object.keys(PINE_PRESETS[prev38.preset]).forEach(function(k) {
             if (prev38[k] !== undefined) newInputs[k] = prev38[k];
         });
     }
@@ -4525,6 +4574,7 @@ async function runPineBacktest(inputs) {
         var openPositions = [];
         var skippedSignals = 0;
         var timerClosed = 0;
+        var _lastPineEntryMs = 0, _lastPineExitMs = 0;   // п.47: время последней сделки по бару (МСК)
 
         // ── Лог мульти-режима ──
         var modeLog = multiMode === 'off' ? '1 позиция' : (multiMode === 'add' ? 'до ' + maxOpen + ' (add)' : 'до ' + maxOpen + ' (exclude)');
@@ -4568,8 +4618,10 @@ async function runPineBacktest(inputs) {
                     totalTradesCount++;
                     if (pnl > 0) { winTradesCount++; resetLossStreakIfProfitable(pnl); }
                     else if (pnl < 0) lossTradesCount++;
+                    _lastPineEntryMs = chartBars[pos.entryBar].time * 1000;
+                    _lastPineExitMs = bar.time * 1000;
                     addTrade({
-                        time: formatFullTimeMsk(),
+                        time: _fmtMskMs(_lastPineExitMs),
                         side: pos.side,
                         entryPrice: pos.entry,
                         exitPrice: exitPrice,
@@ -4611,8 +4663,10 @@ async function runPineBacktest(inputs) {
             netProfitSum += pnl;
             totalTradesCount++;
             if (pnl > 0) winTradesCount++; else if (pnl < 0) lossTradesCount++;
+            _lastPineEntryMs = chartBars[pos.entryBar].time * 1000;
+            _lastPineExitMs = lastBar.time * 1000;
             addTrade({
-                time: formatFullTimeMsk(),
+                time: _fmtMskMs(_lastPineExitMs),
                 side: pos.side,
                 entryPrice: pos.entry,
                 exitPrice: exitPrice,
@@ -4625,7 +4679,8 @@ async function runPineBacktest(inputs) {
 
         var pnlStr = (netProfitSum >= 0 ? '+' : '') + netProfitSum.toFixed(2) + '$';
         var wr = totalTradesCount > 0 ? (winTradesCount / totalTradesCount * 100).toFixed(1) : '0.0';
-        addLog('🚀 Pine-бэктест done: ' + totalTradesCount + ' сделок | Long ' + longSet.size + ' | Short ' + shortSet.size + (skippedSignals>0?' | пропущено:'+skippedSignals:'') + (timerClosed>0?' | timer:'+timerClosed:'') + ' | WR ' + wr + '% | P&L ' + pnlStr, 'trade');
+        var _lastTimePine = _lastPineExitMs ? ' | посл.: вход ' + _fmtMskMs(_lastPineEntryMs) + ' → выход ' + _fmtMskMs(_lastPineExitMs) : '';
+        addLog('🚀 Pine-бэктест done: ' + totalTradesCount + ' сделок | Long ' + longSet.size + ' | Short ' + shortSet.size + (skippedSignals>0?' | пропущено:'+skippedSignals:'') + (timerClosed>0?' | timer:'+timerClosed:'') + ' | WR ' + wr + '% | P&L ' + pnlStr + _lastTimePine, 'trade');
         if (statusEl) statusEl.textContent = '✅ ' + totalTradesCount + ' сделок | WR ' + wr + '% | P&L ' + pnlStr;
 
         if ((longSet.size + shortSet.size) > 0 && lwcChart) {
@@ -4888,6 +4943,19 @@ async function changeInstrument(symbol){
     var btn=$('changeInstrumentBtn');if(btn)btn.click();
 }
 
+// п.49: единый переключатель сворачиваемых панелей (глобально, чтобы был виден из boot/renderPineInputs); openDisplay — display тела при разворачивании
+function ciBind(toggleId, bodyId, arrowId, openDisplay){
+  var t = document.getElementById(toggleId);
+  if(!t) return;
+  t.addEventListener('click', function(){
+    var b = document.getElementById(bodyId), a = document.getElementById(arrowId);
+    if(!b) return;
+    var open = (b.style.display === 'none');
+    b.style.display = open ? (openDisplay || 'block') : 'none';
+    if(a) a.textContent = open ? '▼' : '▶';
+  });
+}
+
 boot();
 </script>
 
@@ -4910,6 +4978,7 @@ boot();
 #modeMatrixPanel{background:linear-gradient(135deg,#f8fbff,#eef4fb);border:1px solid #cfe0f5;
   border-radius:22px;padding:14px 18px;margin-top:14px;overflow-x:auto}
 .mm-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;cursor:pointer;user-select:none}
+.ci-head{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-weight:700}
 .mm-title{font-size:.8rem;font-weight:700;color:#1e4b8f;letter-spacing:.3px}
 #modeMatrixBody{display:none}
 .mm-live{font-size:.68rem;font-weight:700;padding:4px 12px;border-radius:20px;
@@ -5106,6 +5175,8 @@ var ROWS = [
   { pine:false, bot:false, beh:'⚪ НЕТ СИГНАЛА / 🟢 LONG / 🔴 SHORT', st:'✅ Фракталы (индикация)' },
   { pine:false, bot:true,  beh:'🟢 LONG / 🔴 SHORT + открытие позиции', st:'✅ Фракталы (сделки)' }
 ];
+
+// п.49: ciBind определён в основном блоке (глобально) — здесь не дублируем
 
 function buildModeMatrix(){
   if(document.getElementById('modeMatrixPanel')) return;
@@ -5820,7 +5891,7 @@ if(typeof window.startPolling === 'function'){
   }
 })();
 
-function boot(){ renderSizingReadout(); addLog('✅ Мультисигнальный бот v0.26 готов | SL/TP ценовые','settings'); }
+function boot(){ renderSizingReadout(); ciBind('mainSettingsToggle','mainSettingsBody','mainSettingsArrow','flex'); ciBind('scriptLaunchToggle','scriptLaunchBody','scriptLaunchArrow','flex'); addLog('✅ Мультисигнальный бот v0.27 готов | SL/TP ценовые','settings'); }
 if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function(){ setTimeout(boot, 900); });
 else setTimeout(boot, 900);
 

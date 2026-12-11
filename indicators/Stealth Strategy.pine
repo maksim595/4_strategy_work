@@ -1,0 +1,131 @@
+//@version=6
+indicator("Stealth Strategy", overlay=true)
+
+// ═══════ Stealth Strategy — самостоятельная альтернатива на будущее ═══════
+// Единая верная логика higherClose = close[2] > close[3] (как A v8 и сканер B v8;
+// бэктест C historically имел < — исправлен в п.52). Входы + SL/TP1/TP2 + выходы.
+// Resin не поддерживает strategy() — выходы выражены plotshape-сигналами (EXIT_*).
+
+// ── Inputs ──
+pivotLen      = input.int(20,    "Pivot Length",        minval=2)
+slBufferPct   = input.float(0.5, "SL Buffer %",         minval=0.0, step=0.1)
+minRR         = input.float(1.5, "Min R/R",            minval=0.0, step=0.1)
+minRange      = input.float(1.5, "Min Range %",         minval=0.0, step=0.1)
+sessionFilter = input.bool(true, "Session Filter (MSK)")
+sessionStartH = input.int(14,    "Session Start H",     minval=0, maxval=23)
+sessionStartM = input.int(30,    "Session Start M",     minval=0, maxval=59)
+sessionEndH   = input.int(20,    "Session End H",       minval=0, maxval=23)
+exitOn3Against= input.bool(true, "Exit On 3 Against")
+showLevels    = input.bool(true, "Show Levels")
+
+// ── Уровни Yesterday High/Low + локальные пивоты ──
+yHigh = request.security(syminfo.tickerid, "D", high[0])
+yLow  = request.security(syminfo.tickerid, "D", low[0])
+localMaxRaw = ta.pivothigh(high, pivotLen, pivotLen)
+localMinRaw = ta.pivotlow(low, pivotLen, pivotLen)
+var float localMaxD = na
+var float localMinD = na
+if not na(localMaxRaw)
+    localMaxD := localMaxRaw
+if not na(localMinRaw)
+    localMinD := localMinRaw
+
+// ── Сырые сигналы (единая логика: higherClose >) ──
+touchUpper  = high >= yHigh and close < yHigh
+red3        = close < open and close[1] < open[1] and close[2] < open[2]
+lowerCloseS = close[2] < close[3]
+volGrowS    = volume[2] > volume[3]
+noLowBreak  = low > yLow
+shortSig    = touchUpper and red3 and lowerCloseS and volGrowS and noLowBreak
+
+touchLower  = low <= yLow and close > yLow
+green3      = close > open and close[1] > open[1] and close[2] > open[2]
+higherClose = close[2] > close[3]
+volGrowL    = volume[2] > volume[3]
+noHighBreak = high < yHigh
+longSig     = touchLower and green3 and higherClose and volGrowL and noHighBreak
+
+// ── SL / TP ──
+slBuf = slBufferPct / 100
+stopS = yHigh * (1 + slBuf)
+tp1S_temp = not na(localMinD) and localMinD < close * 0.99 ? localMinD : (yLow < close * 0.99 ? yLow : close * 0.95)
+tp1S      = tp1S_temp < close * 0.95 ? close * 0.95 : tp1S_temp
+tp2S      = yLow
+stopL = yLow * (1 - slBuf)
+tp1L_temp = not na(localMaxD) and localMaxD > close * 1.01 ? localMaxD : (yHigh > close * 1.01 ? yHigh : close * 1.05)
+tp1L      = tp1L_temp > close * 1.05 ? close * 1.05 : tp1L_temp
+tp2L      = yHigh
+
+// ── Фильтры входа ──
+rangeOk   = (yHigh - yLow) / yLow * 100 >= minRange
+validS    = not na(stopS) and not na(tp1S) and stopS > close and tp1S < close
+rrS       = validS ? (close - tp1S) / (stopS - close) : 0
+validL    = not na(stopL) and not na(tp1L) and stopL < close and tp1L > close
+rrL       = validL ? (tp1L - close) / (close - stopL) : 0
+hMSK      = hour(time, "UTC+3")
+mMSK      = minute(time, "UTC+3")
+tMin      = hMSK * 60 + mMSK
+sessionOk = not sessionFilter or (tMin >= sessionStartH * 60 + sessionStartM and tMin < sessionEndH * 60)
+shortFinal = shortSig and validS and rangeOk and rrS >= minRR and sessionOk
+longFinal  = longSig and validL and rangeOk and rrL >= minRR and sessionOk
+
+// ── Состояние позиции ──
+var int   posDir   = 0
+var float posEntry = na
+var float posSL    = na
+var float posTP1   = na
+var float posTP2   = na
+var int   against  = 0
+
+// ── Выходы (пока в позиции) ──
+exitSL  = false
+exitTP1 = false
+exitTP2 = false
+exit3   = false
+if posDir == 1
+    against := close < open ? against + 1 : 0
+    exitSL  := low <= posSL
+    exitTP1 := high >= posTP1
+    exitTP2 := high >= posTP2
+    exit3   := exitOn3Against and against >= 3
+if posDir == -1
+    against := close > open ? against + 1 : 0
+    exitSL  := high >= posSL
+    exitTP1 := low <= posTP1
+    exitTP2 := low <= posTP2
+    exit3   := exitOn3Against and against >= 3
+anyExit = posDir != 0 and (exitSL or exitTP1 or exitTP2 or exit3)
+
+// ── Входы (только вне позиции) ──
+goLong  = longFinal and posDir == 0
+goShort = shortFinal and posDir == 0
+if goLong
+    posDir := 1
+    posEntry := close
+    posSL := stopL
+    posTP1 := tp1L
+    posTP2 := tp2L
+    against := 0
+if goShort
+    posDir := -1
+    posEntry := close
+    posSL := stopS
+    posTP1 := tp1S
+    posTP2 := tp2S
+    against := 0
+if anyExit
+    posDir := 0
+
+// ── Визуализация ──
+plotshape(goLong,  "BUY",  shape.labelup,   location.belowbar, color.green, size=size.normal, text="BUY")
+plotshape(goShort, "SELL", shape.labeldown, location.abovebar, color.red,   size=size.normal, text="SELL")
+plotshape(anyExit and exitSL,  "EXIT_SL",  shape.xcross,  location.abovebar, color.red,   size=size.tiny, text="EXIT_SL")
+plotshape(anyExit and exitTP1, "EXIT_TP1", shape.circle,  location.belowbar, color.lime,  size=size.tiny, text="EXIT_TP1")
+plotshape(anyExit and exitTP2, "EXIT_TP2", shape.circle,  location.belowbar, color.aqua,  size=size.tiny, text="EXIT_TP2")
+plotshape(anyExit and exit3,   "EXIT_3",   shape.square,  location.abovebar, color.orange,size=size.tiny, text="EXIT_3")
+
+plot(showLevels ? yHigh : na,     "yHigh",    color.blue)
+plot(showLevels ? yLow : na,      "yLow",     color.blue)
+plot(showLevels and posDir != 0 ? posSL : na,  "posSL",  color.red)
+plot(showLevels and posDir != 0 ? posTP1 : na, "posTP1", color.lime)
+plot(showLevels and posDir != 0 ? posTP2 : na, "posTP2", color.aqua)

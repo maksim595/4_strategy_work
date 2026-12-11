@@ -1,7 +1,8 @@
 param(
     [int]$Port = 8084,
     [string]$Root = ".",
-    [string]$DefaultFile = "my_strategy_025.html"
+    [string]$DefaultFile = "multi_bot_027.html",
+    [switch]$Quiet
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,7 @@ $listener.Start()
 Write-Host "Server started: http://localhost:$Port/"
 Write-Host "Default file: $DefaultFile"
 Write-Host "Stop: Ctrl+C or bot_stop_powershell.bat"
+if ($Quiet) { Write-Host "Quiet mode: routine 200 logs suppressed (404/502 errors still shown)" }
 Write-Host ""
 
 try {
@@ -38,7 +40,7 @@ try {
                 $res.ContentType = 'application/json; charset=utf-8'
                 $res.ContentLength64 = $bytes.Length
                 $res.OutputStream.Write($bytes, 0, $bytes.Length)
-                Write-Host "200 PROXY /$path"
+                if (-not $Quiet) { Write-Host "200 PROXY /$path" }
             } catch {
                 $res.StatusCode = 502
                 $msg = [System.Text.Encoding]::UTF8.GetBytes('502 Yahoo proxy error: ' + $_.Exception.Message)
@@ -68,7 +70,7 @@ try {
             $bytes = [System.IO.File]::ReadAllBytes($fullPath)
             $res.ContentLength64 = $bytes.Length
             $res.OutputStream.Write($bytes, 0, $bytes.Length)
-            Write-Host "200 $($req.HttpMethod) /$path"
+            if (-not $Quiet) { Write-Host "200 $($req.HttpMethod) /$path" }
         } else {
             $res.StatusCode = 404
             $msg = [System.Text.Encoding]::UTF8.GetBytes('404 Not Found')

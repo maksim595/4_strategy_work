@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal enabledelayedexpansion
 
 set "PORT=8082"
-set "HTML_FILE=multi_bot_026.html"
+set "HTML_FILE=multi_bot_027.html"
 set "PID_FILE=%~dp0python_server.pid"
 
 if not exist "%~dp0%HTML_FILE%" (
