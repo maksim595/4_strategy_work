@@ -1,0 +1,2 @@
+# junction .qwen\skills -> .my_skills: git не хранит ссылки, закоммитил бы дубликаты скиллов
+.qwen/skills/

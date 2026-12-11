@@ -1,3 +1,8 @@
+---
+name: critical-review-before-edit
+description: Критическая проверка перед ЛЮБЫМ edit по 4 уровням (контекст, конфликтность, структурная целостность, «не навреди»); стоп-факторы → СТОП и вопрос пользователю. Высший приоритет.
+---
+
 # Skill: Critical Review Before Edit
 
 **Название:** `critical-review`  
